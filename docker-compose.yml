@@ -1,0 +1,65 @@
+name: se2planner
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 10m, max-file: "3" }
+
+services:
+  db:
+    image: mariadb:12.3
+    restart: unless-stopped
+    logging: *logging
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    environment:
+      MARIADB_DATABASE: se2planner
+      MARIADB_USER: se2
+      MARIADB_PASSWORD: ${DB_PASSWORD:?copy .env.example to .env}
+      # The planner's user can use this one database only. Nobody needs the database's
+      # administrator, so it gets a random password and is locked into this container.
+      MARIADB_RANDOM_ROOT_PASSWORD: "1"
+      MARIADB_ROOT_HOST: localhost
+    ports:
+      - "127.0.0.1:${DB_PORT:-3307}:3306"
+    volumes:
+      - ${DB_DIR:-db}:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
+  app:
+    build: .
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_DSN: se2:${DB_PASSWORD}@tcp(db:3306)/se2planner
+      LISTEN_ADDR: 0.0.0.0:8090
+      COOKIE_SECURE: ${COOKIE_SECURE:-}
+      TRUST_PROXY: ${TRUST_PROXY:-true}
+      RATE_LIMIT: ${RATE_LIMIT:-300}
+      SAVE_SECONDS: ${SAVE_SECONDS:-10}
+      # Most MB visitors may save. When that is reached, builds nobody opened for this many
+      # days are deleted, the oldest first. Below it, builds are kept forever.
+      MAX_STORAGE_MB: ${MAX_STORAGE_MB:-1000}
+      MAX_BUILD_AGE_DAYS: ${MAX_BUILD_AGE_DAYS:-365}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_ADMIN_GROUP: ${OIDC_ADMIN_GROUP:-}
+    ports:
+      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-8090}:8090"
+    # If someone found a way into the server, it could do little from there.
+    read_only: true
+    tmpfs:
+      - /tmp:size=300m # uploaded blueprints, at most four of 64 MB
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+
+volumes:
+  db:

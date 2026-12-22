@@ -1,0 +1,7 @@
+.env
+node_modules/
+dist/
+bin/
+*.log
+# The graph itself is shared, what graphify needs to build it is not.
+graphify-out/*
