@@ -4,11 +4,12 @@
 </script>
 
 <script lang="ts">
+  import type { Snippet } from 'svelte'
   import type { Resource } from '../calc.ts'
   import { rate } from '../format.ts'
 
   interface Row { name: string; value: number; bad?: boolean; parts?: Part[] }
-  let { title, resource, rows, figures = [], available }: {
+  let { title, resource, rows, figures = [], available, children }: {
     title: string
     resource: Resource
     /** What is used. All rows have the same parts, or none. */
@@ -17,6 +18,8 @@
     figures?: { name: string; value: string }[]
     /** What there is to use. Gets the first bar, and a line through the others. */
     available?: { name: string; value: number }
+    /** Goes below the numbers. */
+    children?: Snippet
   } = $props()
 
   const top = $derived(Math.max(available?.value ?? 0, ...rows.map((r) => r.value)))
@@ -63,6 +66,7 @@
       </tbody>
     </table>
   {/if}
+  {@render children?.()}
 </section>
 
 <style>

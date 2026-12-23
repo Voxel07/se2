@@ -2,8 +2,10 @@
 
 SE2 Planner is a build planner for Space Engineers 2. The Go server reads block data from the
 wiki into MariaDB and stores builds. **All ship calculations run in the browser**, in one file:
-`frontend/src/lib/calc.ts`. [README.md](README.md) explains the settings, the rules behind the
-numbers and how to deploy.
+`frontend/src/lib/calc.ts`.
+
+[README.md](README.md) is for people who run or use the planner: keep it short. The details, the
+rules behind the numbers and the reasons for decisions belong in this file.
 
 ## Find your way
 
@@ -77,6 +79,121 @@ because saved builds still have it.
 - Numbers that are not on the wiki come from the game's files. Name the file in a comment.
 - Check formulas against an independent simulation or brute force, as the tests do.
 
+### What the numbers mean
+
+- **Lift:** the reserve is lift beyond hovering. Between 20 % and 80 % air density, atmospheric
+  thrusters fade in and ion thrusters fade out. Those limits come from the game's files; the even
+  change between them is an assumption.
+- **Flight time:** holding height and full thrust in the strongest sideways direction. A ship that is
+  too heavy gets the times for its upward thrusters at full power, one without upward thrusters those
+  of the suggested ones. Reactors and ice are used first; batteries and tanks only help when those are
+  too weak, and carry on when the fuel is gone.
+- **Electric and hydrogen thrusters together:** they share the weight evenly. When one kind runs dry,
+  the other carries on alone and uses more, if it can hold the ship. Without electricity the flight
+  ends as long as other blocks need some. The Energy tab shows how long each lasts, and how much power
+  goes to thrusters, O2/H2 generators and other blocks.
+- **Recharging:** from empty to full with the thrusters off. On its own, the ship charges with what its
+  generators leave after the other blocks. At a base, only the batteries' own input limits it.
+- **Sun and wind:** solar panels and wind turbines count at full output unless switched off on the
+  Energy tab. The wiki gives no output for the wind turbine; the 400 kW are from the game's files.
+- **Reactor fuel:** the 2.5 m reactor burns Uranium (4 kWh each), the 7.5 m one Enriched Uranium
+  (1.2 MWh each), both from the game's files. Without fuel on board a reactor gives no power. Fuel
+  counts towards the weight.
+- **Ice:** O2/H2 generators make 4 L of hydrogen from one ice, 100 L/s in the 1.5 m one and 900 L/s in
+  the 5 m one. That and the 1,600 kW of the large one are from the game's files. Ice counts towards the
+  weight, which is not reduced as it is used up. Without ice, the generators draw no power.
+- **Speeding up and slowing down:** from thrust, weight and gravity, up to the game's limit of 300 m/s
+  (1,080 km/h; the Thrust tab switches units), for the empty and the full ship. Braking uses the full
+  thrust of the thrusters on the opposite side.
+- **Cargo:** containers, connectors, barrels, crates and ship tools count as cargo space.
+- **Suggested thrusters:** the lightest mix, with every thruster counted as 20 kg extra, so that a few
+  larger ones win over hundreds of small ones. *Pick exactly* on the Thrust tab limits them to the ticked
+  thrusters.
+- **Lean target:** the angle in gravity up to which the ship stays in place. Each side then needs thrust for
+  the sine of that angle times the weight at the chosen cargo load, without the lift reserve.
+- **Better sizes:** `upgrades()` looks for other sizes of the same thruster type, batteries or tanks, either
+  lighter or with more to give. Thrust in every direction and storage never shrink, weight and number of
+  blocks never grow, no supply gets overloaded and hovering gets at most 2 % shorter. It must gain at least
+  10 %, for blocks that make up at least 1 % of the ship. Thrusters keep to the sizes chosen on the Thrust tab.
+
+## Decisions
+
+### Builds and sessions
+
+- Visitors need no login. A session cookie marks builds as theirs. It lasts one year and is renewed on
+  every visit. On https its name starts with `__Host-`, which browsers take only from the planner's own
+  address, so switching an existing planner from http to https starts new, empty sessions.
+- Every build has a UUID. Whoever has it can open the build, by link or by pasting it on the Builds
+  page, and save a copy. Only the browser that made a build can change it. A copy holds only the build.
+- Links use the address in the browser, so others can only open them if they reach the planner there.
+- The browser keeps every edit at once in local storage and sends the build every `SAVE_SECONDS`, when
+  it is left and when it is shared. Edits that did not get through are sent the next time the planner
+  is opened in that browser. A build that the server lost can be restored from that copy.
+- A build open in several tabs of one browser stays the same in all of them. The tab with the edit sends
+  it; another one does if that tab was closed too early. Other browsers see changes on the next load.
+
+### Block data
+
+- There is one catalog for everyone. Administrators' changes apply to all builds at once and survive wiki
+  updates. Everyone else can only suggest changes and new entries, which do nothing until an administrator
+  accepts them under *Admin → Requests*. The Data page shows visitors what became of theirs, for 90 days.
+- *Data → Update from wiki* reads only pages that changed, *Read everything again* all of them, about 530.
+  The server reads only what the wiki's `robots.txt` allows (the sitemap, article pages and images), with
+  a pause between requests.
+- Neither the wiki nor the game's files say which part a block needs first. The planner guesses the first
+  one on the wiki's list and marks it as a guess. Administrators enter the right one on the Parts tab or
+  the Data page, others can suggest it. The filter *First part not entered* lists what is missing.
+
+### Blueprints
+
+- The format is not documented. The importer takes a folder or a single `.vrb` file and finds blocks by the
+  IDs in the game's own files. It was tested with the worlds that ship with the game and a player's blueprint.
+- Which way thrusters push is worked out from the cockpit, or a flight or control seat. Without one, it is
+  set on the Build tab.
+- Blocks without a wiki page stay in the build but count for nothing until an administrator adds them on the
+  Data page under the same name.
+- After a game update that adds blocks, renew the ID table and rebuild:
+
+  ```
+  cd backend && go run ./cmd/genblockmap -game "E:/SteamLibrary/steamapps/common/SpaceEngineers2"
+  ```
+
+### Storage and limits
+
+- `MAX_STORAGE_MB` counts what visitors save: builds and change requests. At the limit, builds that nobody
+  opened for `MAX_BUILD_AGE_DAYS` are deleted, the longest unopened first, until a twentieth of the limit is
+  free. Below the limit nothing is ever deleted. If no build is that old, nothing more is saved until someone
+  deletes something: builds can still be opened and made smaller, and browsers keep unsaved edits. The
+  admin page shows how much is used.
+- Not counted are the wiki's data (a few MB), traffic counts (at most a tenth of the limit), the database's
+  own files (about 200 MB) and log files (at most 60 MB).
+- `RATE_LIMIT` is per address and minute. `0` also switches off the limits on uploads and on storage per day.
+- The admin page counts requests, and users by their session cookie. IP addresses are not stored. Counts are
+  kept for 31 days.
+
+### Deployment
+
+- `docker-compose.yml` brings its own database. `deploy/docker-compose.yml` is for a server that already
+  runs MariaDB and Nginx Proxy Manager. A setting added to one belongs in the other and in `.env.example`.
+  Only the second has `DB_HOST`, `DB_NAME` and `DB_USER`; the bundled database's names are fixed.
+- The database's user needs SELECT, INSERT, UPDATE, DELETE, CREATE and ALTER on its own database, nothing
+  more. `schema.sql` runs at every start, so CREATE and ALTER stay necessary.
+- `DB_PASSWORD` is set when the database is first created. Changing it in `.env` later does not change it in
+  the database. The bundled database's administrator gets a random password and is not needed.
+- With `TRUST_PROXY=true` the planner takes the last address in `X-Forwarded-For`, the one its own proxy
+  added. Visitors can make up the others.
+- `cloudflare.conf` lists Cloudflare's addresses, so that nginx believes `CF-Connecting-IP` only from there.
+  If the address was not replaced, the request did not come through Cloudflare, and nginx drops it with 444.
+  Nginx Proxy Manager fetches the addresses itself and only needs the header's name.
+- *Authenticated Origin Pulls* is stricter still; `nginx.conf` has the two lines for it. SSL/TLS set to
+  *Flexible* would leave the way from Cloudflare to the server unencrypted.
+- A *Cache Everything* rule that ignores the server's headers could show one visitor's builds to another.
+  Rocket Loader and Web Analytics do not work, because the pages only run their own scripts.
+- Without a login set up, nobody can use the admin page. `OIDC_ADMIN_GROUP` can limit it to a group. The
+  planner's container must reach the issuer's address. A login lasts 12 hours, or until a restart.
+- A tag such as `v1.2.3` publishes the image as `1.2.3` and `1.2` besides `latest` from `main`. A private
+  package needs a token with `read:packages`.
+
 ## Checks
 
 ```
@@ -92,6 +209,8 @@ docker run -d --rm --name se2-test -p 127.0.0.1:3399:3306 -e MARIADB_DATABASE=se
 cd backend && TEST_DATABASE_DSN="se2:test@tcp(127.0.0.1:3399)/se2planner_test" go test -p 1 ./...
 docker stop se2-test
 ```
+
+`SE2_GAME_DIR`, the game's folder, turns on a test that reads all shipped worlds with the blueprint importer.
 
 To look at a change, run the server against a database of its own like that one, not the one from
 `docker compose`: it holds real builds. `STATIC_DIR` is the folder with the built frontend and

@@ -70,7 +70,8 @@ export interface PlanBlock {
   dirs?: Partial<Record<Direction, number>>
 }
 
-export type SizePref = 'any' | 'small' | 'large'
+/** `exact` means only the ones listed in `thrusters`. */
+export type SizePref = 'any' | 'small' | 'large' | 'exact'
 
 export interface PlanSettings {
   /** Gravity in g. 0 means space. */
@@ -85,6 +86,10 @@ export interface PlanSettings {
   accel: number
   thrusterClasses: string[]
   sizePref: SizePref
+  /** The thrusters to use, by slug, when `sizePref` is `exact`. */
+  thrusters: string[]
+  /** Degrees the ship should be able to lean in gravity without sliding. 0 means no target. */
+  leanDeg: number
   /** m/s the ship is allowed to reach. */
   topSpeed: number
   /** Also plan thrusters for the five directions other than up. */

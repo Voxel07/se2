@@ -29,6 +29,8 @@ export const defaultSettings = (): PlanSettings => ({
   topSpeed: TOP_SPEED,
   thrusterClasses: ['Atmospheric'],
   sizePref: 'any',
+  thrusters: [],
+  leanDeg: 0,
   allDirections: false,
   otherLoadPct: 100,
   solarAndWind: true,
@@ -264,10 +266,25 @@ export const efficiency = (t: Thruster, atmosphere: number) =>
 
 export const isLarge = (e: Entry) => (e.data.sizeM ?? 0) >= LARGE_FROM_M
 
+/** Whether a thruster is one of those to plan with. The type is chosen separately. */
+export const fitsChoice = (e: Entry, s: PlanSettings) =>
+  s.sizePref === 'any' || (s.sizePref === 'exact' ? s.thrusters.includes(e.slug) : isLarge(e) === (s.sizePref === 'large'))
+
+const SIDES: Direction[] = ['forward', 'backward', 'left', 'right']
+
+/** Acceleration that keeps a ship leaning by the wanted angle from sliding. */
+const leanAccel = (s: PlanSettings) => (s.gravity > 0 ? s.gravity * G * Math.sin((clamp(s.leanDeg, 0, 90) * Math.PI) / 180) : 0)
+
+/** The directions that thrusters are suggested for. */
+export const plannedDirections = (s: PlanSettings): Direction[] =>
+  s.allDirections ? [...DIRECTIONS] : leanAccel(s) > 0 ? ['up', ...SIDES] : ['up']
+
 /** Acceleration the thrusters pointing this way must be able to give. */
 export function requiredAccel(dir: Direction, s: PlanSettings): number {
   if (dir === 'up' && s.gravity > 0) return s.gravity * G * (1 + s.marginPct / 100)
-  return s.accel
+  const lean = SIDES.includes(dir) ? leanAccel(s) : 0
+  // Without all directions being planned, the side thrusters are only there for the lean.
+  return lean > 0 && !s.allDirections ? lean : Math.max(s.accel, lean)
 }
 
 export const assigned = (b: PlanBlock) => DIRECTIONS.reduce((n, d) => n + (b.dirs?.[d] ?? 0), 0)
@@ -489,7 +506,7 @@ export function recommend(cls: string, build: Line[], catalog: Catalog, s: PlanS
   const lines = replace ? withoutThrusters(build) : build
   const w = weight(lines, s.cargoPct)
   const all = [...catalog.values()].filter((e) => e.kind === 'block' && e.data.thruster?.class === cls && e.data.thruster.thrustN > 0)
-  const sized = all.filter((e) => s.sizePref === 'any' || isLarge(e) === (s.sizePref === 'large'))
+  const sized = all.filter((e) => fitsChoice(e, s))
   const options = sized.map((entry) => ({
     entry,
     thrust: entry.data.thruster!.thrustN * efficiency(entry.data.thruster!, s.atmosphere),
@@ -499,12 +516,13 @@ export function recommend(cls: string, build: Line[], catalog: Catalog, s: PlanS
     class: cls, picks: [], addedMass: 0, consumption: 0, resource: all[0]?.data.thruster?.resource ?? '', problem, removed: [], massChange: 0,
   })
   if (!all.length) return none('No thrusters of this type in the data.')
+  if (!sized.length && s.sizePref === 'exact') return none('No thruster of this type is selected.')
   if (!sized.length) return none(`No ${s.sizePref} thrusters of this type in the data.`)
   if (!options.some((o) => o.thrust > 0)) {
     return none(s.atmosphere > 0 ? 'Gives no thrust in an atmosphere.' : 'Gives no thrust without an atmosphere.')
   }
 
-  const dirs: Direction[] = s.allDirections ? [...DIRECTIONS] : ['up']
+  const dirs = plannedDirections(s)
   const existing = new Map(thrustByDirection(lines, 0, s).map((d) => [d.dir, d.thrust]))
   // Directions that are not planned keep the thrust they had.
   const keep = new Map<Direction, number>()
@@ -557,11 +575,12 @@ export function recommend(cls: string, build: Line[], catalog: Catalog, s: PlanS
 
 /** Adds recommended thrusters to a block list and returns the new list. */
 export function applyPicks(blocks: PlanBlock[], picks: Pick[]): PlanBlock[] {
-  const next = blocks.map((b) => ({ ...b, dirs: b.dirs && { ...b.dirs } }))
+  const next: PlanBlock[] = blocks.map((b) => (b.dirs ? { ...b, dirs: { ...b.dirs } } : { ...b }))
   for (const p of picks) {
-    let b = next.find((b) => b.slug === p.entry.slug)
-    if (!b) next.push((b = { slug: p.entry.slug, count: 0, dirs: {} }))
+    let b: PlanBlock | undefined = next.find((b) => b.slug === p.entry.slug)
+    if (!b) next.push((b = { slug: p.entry.slug, count: 0 }))
     b.count += p.count
+    if (!p.entry.data.thruster) continue
     b.dirs ??= {}
     for (const d of DIRECTIONS) if (p.dirs[d]) b.dirs[d] = (b.dirs[d] ?? 0) + p.dirs[d]!
   }
@@ -591,7 +610,7 @@ export const sameThrusters = (r: Recommendation, lines: Line[]) =>
 export const mismatched = (lines: Line[], s: PlanSettings) =>
   lines.some(({ block, entry }) => {
     const t = entry.data.thruster
-    return !!t && assigned(block) > 0 && (!s.thrusterClasses.includes(t.class) || (s.sizePref !== 'any' && isLarge(entry) !== (s.sizePref === 'large')))
+    return !!t && assigned(block) > 0 && (!s.thrusterClasses.includes(t.class) || !fitsChoice(entry, s))
   })
 
 // --- flight time ---
@@ -602,6 +621,31 @@ export const isRenewable = (e: Entry) => /solar|\bwind\b/i.test(`${e.name} ${e.c
 /** Blocks that make electricity. The wiki does not give an output for all of them. */
 export const isGenerator = (e: Entry) =>
   e.kind === 'block' && !e.data.thruster && !e.data.storage && (isRenewable(e) || !!e.data.flows?.some((f) => f.resource === 'Electricity' && f.maxOut > 0))
+
+export interface PowerUser {
+  entry: Entry
+  count: number
+  /** kW of all of them together at their maximum. */
+  draw: number
+  /** It makes hydrogen from ice. */
+  ice: boolean
+}
+
+/** Everything but thrusters and batteries that draws electricity, the largest first. */
+export function powerUsers(lines: Line[]): PowerUser[] {
+  return lines
+    .flatMap(({ block, entry }) => {
+      const { thruster, storage, flows } = entry.data
+      const draw = (flows?.find((f) => f.resource === 'Electricity')?.maxIn ?? 0) * block.count
+      if (thruster || storage?.resource === 'Electricity' || !(draw > 0)) return []
+      const fuel = FUEL[entry.slug]
+      const ice = fuel?.resource === 'Hydrogen'
+      // O2/H2 generators stand still without ice.
+      if (ice && !lines.some((l) => l.entry.slug === fuel.item && l.block.count > 0)) return []
+      return [{ entry, count: block.count, draw, ice }]
+    })
+    .sort((a, b) => b.draw - a.draw || a.entry.name.localeCompare(b.entry.name))
+}
 
 export interface Supply {
   resource: Resource
@@ -752,14 +796,14 @@ export function flight(lines: Line[], mass: number, s: PlanSettings): Flight {
   const hoverThrottle = weightN === 0 ? 0 : up.thrust > 0 ? weightN / up.thrust : Infinity
   const canHover = s.gravity > 0 && hoverThrottle <= 1
 
+  const users = powerUsers(lines)
   const parts = RESOURCES.map((resource) => {
     // Power is in kW, so electricity is counted in kJ here.
     const perUnit = resource === 'Electricity' ? 3600 : 1
     let stored = 0
     let output = 0
     let free = 0
-    let other = 0
-    let ice = 0
+    const load = (list: PowerUser[]) => (resource === 'Electricity' ? list.reduce((n, x) => n + x.draw, 0) : 0)
     const burning = new Map<string, Source>()
     // The thrusters that run on this: what they give and what they draw at full power.
     let upThrust = 0
@@ -795,12 +839,6 @@ export function flight(lines: Line[], mass: number, s: PlanSettings): Flight {
         } else if (resource === 'Electricity' && flow.maxOut > 0 && (s.solarAndWind || !isRenewable(entry))) {
           free += flow.maxOut * block.count
         }
-        // O2/H2 generators stand still without ice.
-        const makesGas = fuel?.resource === 'Hydrogen'
-        if (resource === 'Electricity' && (!makesGas || pieces > 0)) {
-          other += flow.maxIn * block.count
-          if (makesGas) ice += flow.maxIn * block.count
-        }
       }
     }
     const reactors = [...burning.values()]
@@ -811,8 +849,8 @@ export function flight(lines: Line[], mass: number, s: PlanSettings): Flight {
       resource, stored, free, fuelled, reactors, store, upThrust, upDraw, liftDraw, mainDraw,
       fuel: reactors.reduce((n, x) => n + x.amount, 0) / perUnit,
       maxOutput: output + free + fuelled,
-      otherLoad: other * share,
-      iceLoad: ice * share,
+      otherLoad: load(users) * share,
+      iceLoad: load(users.filter((x) => x.ice)) * share,
       peak: Math.max(full.up, full.down) + Math.max(full.forward, full.backward) + Math.max(full.left, full.right),
     }
   })
@@ -1001,4 +1039,141 @@ export function storageOptions(resource: Resource, lines: Line[], catalog: Catal
     out.push({ entry, count: lo, addedMass: lo * unitMass(entry), limitedByOutput: !!before && before.time && output > 0 })
   }
   return out.sort((a, b) => (a.entry.data.sizeM ?? 0) - (b.entry.data.sizeM ?? 0))
+}
+
+// --- better sizes ---
+
+/** What the ship is like with one set of thrusters, batteries or tanks. */
+export interface Outcome {
+  /** Of the blocks in question. */
+  count: number
+  mass: number
+  /** N in the direction that gains least, kWh or litres. */
+  strength: number
+  /** The whole ship without cargo. */
+  empty: number
+  /** Heaviest total that can hover. Undefined in space or without upward thrust. */
+  lift?: number
+  /** Undefined without upward thrust in gravity. */
+  hover?: number
+  flight?: number
+  /** Seconds to recharge at a base. Only for batteries. */
+  recharge?: number
+}
+export interface Upgrade {
+  /** A thruster type or a resource. */
+  group: string
+  /** `lighter` is at least as strong for less weight, `stronger` as light with more to give. */
+  goal: 'lighter' | 'stronger'
+  removed: { entry: Entry; count: number }[]
+  picks: Pick[]
+  now: Outcome
+  then: Outcome
+}
+
+/** A change has to gain this share of what it replaces to be worth rebuilding. */
+const WORTH = 0.1
+/** Blocks that make up less than this share of the ship are not worth a thought. */
+const MATTERS = 0.01
+
+/**
+ * Other sizes of the same thrusters, batteries or tanks that would do better, usually a few
+ * large ones for many small ones. Thrust in every direction and storage never shrink, the
+ * blocks never get heavier or more, and nothing becomes too weak for what the ship draws.
+ */
+export function upgrades(kind: 'thrusters' | 'storage', lines: Line[], catalog: Catalog, s: PlanSettings): Upgrade[] {
+  const ofThrusters = kind === 'thrusters'
+  const groupOf = (e: Entry) => (ofThrusters ? e.data.thruster?.class : RESOURCES.find((r) => r === e.data.storage?.resource))
+  // Thrusters that do nothing here, like ion ones in an atmosphere, count with their rating.
+  const strength = (e: Entry) => (ofThrusters ? e.data.thruster!.thrustN * (efficiency(e.data.thruster!, s.atmosphere) || 1) : e.data.storage!.capacity)
+  const used = (b: PlanBlock) => (ofThrusters ? assigned(b) : b.count)
+  const sum = <T>(list: T[], f: (x: T) => number) => list.reduce((n, x) => n + f(x), 0)
+
+  const before = flight(lines, weight(lines, s.cargoPct).loaded, s)
+  const empty = weight(lines, 0).empty
+  const out: Upgrade[] = []
+  for (const group of new Set(lines.map((l) => groupOf(l.entry)))) {
+    if (!group) continue
+    const members = lines.filter((l) => groupOf(l.entry) === group && used(l.block) > 0)
+    // Without a weight there is nothing to compare.
+    if (!members.length || members.some((l) => !(l.entry.data.mass > 0))) continue
+    const options = [...catalog.values()]
+      .filter((e) => e.kind === 'block' && groupOf(e) === group && e.data.mass > 0 && (!ofThrusters || fitsChoice(e, s)))
+      .map((entry) => ({ entry, thrust: strength(entry), cost: unitMass(entry) + PLACING_KG }))
+    const needs = (ofThrusters ? DIRECTIONS : [undefined])
+      .map((dir) => ({ dir, need: sum(members, (l) => (dir ? (l.block.dirs?.[dir] ?? 0) : l.block.count) * strength(l.entry)) }))
+      .filter((x) => x.need > 0)
+    const removed = members.map((l) => ({ entry: l.entry, count: used(l.block) }))
+    const rest = lines.flatMap((l) => {
+      if (!members.includes(l)) return [l]
+      const count = l.block.count - used(l.block)
+      return count > 0 ? [{ block: { slug: l.block.slug, count, dirs: {} }, entry: l.entry }] : []
+    })
+    const outcome = (all: Line[], f: Flight, list: { entry: Entry; count: number }[], share: number): Outcome => {
+      const up = thrustByDirection(all, 0, s)[0].thrust
+      const flies = s.gravity <= 0 || up > 0
+      return {
+        count: sum(list, (x) => x.count),
+        mass: sum(list, (x) => x.count * unitMass(x.entry)),
+        strength: Math.min(...needs.map((x) => x.need)) * share,
+        empty: weight(all, 0).empty,
+        lift: up > 0 ? maxLoad(up, 0, s)?.hoverMass : undefined,
+        hover: flies ? f.hoverSeconds : undefined,
+        flight: flies && f.mainDir ? f.flightSeconds : undefined,
+        recharge: group === 'Electricity' ? recharge(all, f.supplies[0])?.fastest : undefined,
+      }
+    }
+    const now = outcome(lines, before, removed, 1)
+    const cost = (o: Outcome) => o.mass + PLACING_KG * o.count
+    if (cost(now) < MATTERS * empty) continue
+
+    /** The cheapest blocks that are this many times as strong, if they are no step back. */
+    const attempt = (times: number): Omit<Upgrade, 'goal'> | undefined => {
+      const picks = new Map<string, Pick>()
+      let share = Infinity
+      for (const { dir, need } of needs) {
+        const mix = cheapestMix(options, need * times)
+        if (!mix) return undefined
+        share = Math.min(share, sum([...mix], ([o, n]) => o.thrust * n) / need)
+        for (const [{ entry }, n] of mix) {
+          const p = picks.get(entry.slug) ?? { entry, dirs: {}, count: 0 }
+          if (dir) p.dirs[dir] = n
+          p.count += n
+          picks.set(entry.slug, p)
+        }
+      }
+      const list = [...picks.values()].sort((a, b) => (b.entry.data.sizeM ?? 0) - (a.entry.data.sizeM ?? 0))
+      if (sum(list, (p) => p.count) > now.count || sum(list, (p) => p.count * unitMass(p.entry)) > now.mass) return undefined
+      const all = [...rest, ...list.map((p) => ({ block: { slug: p.entry.slug, count: p.count, dirs: p.dirs }, entry: p.entry }))]
+      const f = flight(all, weight(all, s.cargoPct).loaded, s)
+      const overloaded = f.supplies.some((x, i) => (['hover', 'cruise', 'lift', 'peak'] as const).some((m) => x[m].overload && !before.supplies[i][m].overload))
+      // Stronger thrusters empty the batteries sooner at full power. That is what they are for, hovering is not.
+      const shorter = (ofThrusters ? (['hover'] as const) : (['hover', 'cruise', 'lift'] as const)).some((m) => f.lasts[m].seconds < before.lasts[m].seconds * 0.98)
+      return overloaded || shorter ? undefined : { group, removed, picks: list, now, then: outcome(all, f, list, share) }
+    }
+    let lighter: Omit<Upgrade, 'goal'> | undefined
+    let stronger: Omit<Upgrade, 'goal'> | undefined
+    // Large blocks come in large steps, so a set for a bit more can work where a smaller one does not.
+    for (let times = 1; times < 8; times *= 1.04) {
+      const a = attempt(times)
+      if (!a) continue
+      if (!lighter || cost(a.then) < cost(lighter.then)) lighter = a
+      if (a.then.strength > (stronger?.then.strength ?? now.strength)) stronger = a
+    }
+    if (lighter && cost(lighter.then) <= cost(now) * (1 - WORTH)) out.push({ ...lighter, goal: 'lighter' })
+    const same = lighter && stronger && lighter.then.mass === stronger.then.mass && lighter.then.strength === stronger.then.strength
+    if (stronger && !(same && out.at(-1)?.group === group) && stronger.then.strength >= now.strength * (1 + WORTH)) out.push({ ...stronger, goal: 'stronger' })
+  }
+  return out
+}
+
+/** Swaps the blocks of an upgrade in a block list. Thrusters without a direction stay. */
+export function applyUpgrade(blocks: PlanBlock[], u: Upgrade): PlanBlock[] {
+  const gone = new Map(u.removed.map((r) => [r.entry.slug, r.count]))
+  const rest = blocks.flatMap((b) => {
+    if (!gone.has(b.slug)) return [b]
+    const count = b.count - gone.get(b.slug)!
+    return count > 0 ? [{ slug: b.slug, count, dirs: {} }] : []
+  })
+  return applyPicks(rest, u.picks)
 }
