@@ -194,3 +194,19 @@ export interface BlueprintResult {
   unknown: number
   total: number
 }
+/** Every block of a blueprint with its place. backend/internal/blueprint/view.go explains it. */
+export interface BlueprintView {
+  name: string
+  kinds: string[]
+  turns: [number, number, number, number][]
+  colors: string[]
+  blocks: number[]
+  /** How many blocks, from the first on, can be edited. */
+  main: number
+}
+/** What the editor did to a blueprint. backend/internal/blueprint/ship.go explains it. */
+export interface BlueprintChanges extends Pick<BlueprintView, 'kinds' | 'turns' | 'colors'> {
+  remove: number[]
+  change: number[]
+  add: number[]
+}

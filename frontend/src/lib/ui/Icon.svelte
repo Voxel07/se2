@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Entry } from '../types.ts'
-  let { entry, size = 36 }: { entry: Entry | undefined; size?: number } = $props()
+  let { entry, name = entry?.name ?? '?', size = 36 }: { entry: Entry | undefined; name?: string; size?: number } = $props()
   let failed = $state(false)
 </script>
 
@@ -8,7 +8,7 @@
   {#if entry?.hasIcon && !failed}
     <img src="/api/icons/{encodeURIComponent(entry.slug)}" alt="" loading="lazy" width={size} height={size} onerror={() => (failed = true)} />
   {:else}
-    {entry?.name.slice(0, 1) ?? '?'}
+    {name.slice(0, 1)}
   {/if}
 </span>
 

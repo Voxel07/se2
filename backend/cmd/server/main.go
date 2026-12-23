@@ -112,6 +112,7 @@ func run(log *slog.Logger) error {
 	h := (&api.Server{
 		Store: st, Sync: syncer, Log: log, Background: ctx,
 		StaticDir:    os.Getenv("STATIC_DIR"),
+		ModelsDir:    os.Getenv("MODELS_DIR"),
 		SecureCookie: secureCookie,
 		Traffic:      traffic, Auth: auth, SaveInterval: time.Duration(saveSeconds) * time.Second,
 	}).Handler()

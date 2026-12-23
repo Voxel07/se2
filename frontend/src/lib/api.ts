@@ -1,4 +1,5 @@
-import type { AdminPlan, BlueprintResult, ChangeRequest, Entry, FirstPart, Me, Plan, PlanData, PlanSummary, SyncStatus, TrafficStats } from './types.ts'
+import type { ModelFiles } from './quality.ts'
+import type { AdminPlan, BlueprintChanges, BlueprintResult, BlueprintView, ChangeRequest, Entry, FirstPart, Me, Plan, PlanData, PlanSummary, SyncStatus, TrafficStats } from './types.ts'
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -6,7 +7,7 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function call<T>(method: string, path: string, body?: unknown, file = false): Promise<T> {
   const form = body instanceof FormData
   const text = body === undefined || form ? undefined : JSON.stringify(body)
   let res: Response
@@ -21,6 +22,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   } catch {
     throw new ApiError('The planner server cannot be reached.', 0)
   }
+  if (file && res.ok) return (await res.blob()) as T
   const out = await res.json().catch(() => undefined)
   if (!res.ok) throw new ApiError(out?.error ?? `The server answered with an error (${res.status}).`, res.status)
   return out as T
@@ -33,6 +35,11 @@ export interface OpenedPlan extends Plan {
 }
 
 const id = encodeURIComponent
+function upload(file: File) {
+  const form = new FormData()
+  form.append('file', file, file.name)
+  return form
+}
 
 export const api = {
   /** The browser keeps the answer and downloads it again only if it changed. */
@@ -64,9 +71,19 @@ export const api = {
   savePlan: (pid: string, name: string, data: PlanData) => call<Plan>('PUT', `/plans/${id(pid)}`, { name, data }),
   deletePlan: (pid: string) => call('DELETE', `/plans/${id(pid)}`),
   copyPlan: (pid: string) => call<Plan>('POST', `/plans/${id(pid)}/copy`),
-  readBlueprint: (file: File) => {
+  readBlueprint: (file: File) => call<BlueprintResult>('POST', '/blueprints', upload(file)),
+  /** Every block of a blueprint with its place, for the 3D view. */
+  viewBlueprint: (file: File) => call<BlueprintView>('POST', '/blueprints?blocks', upload(file)),
+  /** The blocks that the editor can add. */
+  placeable: () => call<string[]>('GET', '/blueprints/blocks'),
+  /** Writes a changed or new ship and answers with a zip archive for the game's folder. */
+  editBlueprint(changes: BlueprintChanges & { name: string; pcu: number }, icon: Blob | null, opened?: { file: File; info?: File }) {
     const form = new FormData()
-    form.append('file', file, file.name)
-    return call<BlueprintResult>('POST', '/blueprints', form)
+    form.append('changes', new Blob([JSON.stringify(changes)], { type: 'application/json' }))
+    if (icon) form.append('icon', icon)
+    if (opened) form.append('file', opened.file)
+    if (opened?.info) form.append('info', opened.info)
+    return call<Blob>('POST', '/blueprints/edit', form, true)
   },
+  models: () => call<ModelFiles>('GET', '/models'),
 }

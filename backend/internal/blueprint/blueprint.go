@@ -52,10 +52,7 @@ type guid [16]byte
 
 // blockNames maps definition GUIDs to block names as used on the wiki.
 var blockNames = sync.OnceValue(func() map[guid]string {
-	var raw map[string]string
-	if err := json.Unmarshal(blockMapJSON, &raw); err != nil {
-		panic(err)
-	}
+	raw := Names()
 	m := make(map[guid]string, len(raw))
 	for s, name := range raw {
 		if g, ok := parseGUID(s); ok {
@@ -96,24 +93,26 @@ var (
 // Parse reads a grid file, or a zip archive that contains one. It stops when ctx
 // ends.
 func Parse(ctx context.Context, name string, r io.ReaderAt, size int64) (*Result, error) {
+	t := newTally()
+	if err := readFile(ctx, r, size, t.add); err != nil {
+		return nil, err
+	}
+	return t.result(title(name))
+}
+
+// readFile passes every block of a grid file, or of the one in a zip archive, to add.
+func readFile(ctx context.Context, r io.ReaderAt, size int64, add func(placed)) error {
+	var src io.Reader = io.NewSectionReader(r, 0, size)
 	var magic [4]byte
 	if n, _ := r.ReadAt(magic[:], 0); string(magic[:n]) == "PK\x03\x04" {
 		f, err := openZip(r, size)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		defer f.Close()
-		return parse(ctx, name, f)
+		src = f
 	}
-	return parse(ctx, name, io.NewSectionReader(r, 0, size))
-}
-
-func parse(ctx context.Context, name string, r io.Reader) (*Result, error) {
-	t := newTally()
-	if err := read(&guard{ctx: ctx, r: r, left: maxDecoded}, t.add); err != nil {
-		return nil, err
-	}
-	return t.result(title(name))
+	return read(&guard{ctx: ctx, r: src, left: maxDecoded}, add)
 }
 
 // guard ends a stream that is too long or whose reader has gone away.
@@ -140,7 +139,11 @@ func (g *guard) Read(p []byte) (int, error) {
 // placed is one block of the grid.
 type placed struct {
 	def  guid
+	at   [3]float64 // in metres
 	turn quat
+	// Files in JSON are read without the paint.
+	paint   Color
+	painted bool
 }
 
 // read passes every block of a grid file to add.
@@ -281,8 +284,10 @@ func search(r io.Reader, find func(piece []byte, last bool) (done int)) error {
 // terminal settings for example. Those have no transform and are not blocks.
 func readBinary(r io.Reader, add func(placed)) error {
 	// Marker, definition, 4 bytes of component count, first component's key,
-	// 5 bytes of type, position and rotation.
-	const key, turn, size = 21, 54, 70
+	// 5 bytes of type, position and rotation. The paint comes later, how much
+	// depends on the block.
+	const key, turn, placeEnd, size = 21, 54, 70, 500
+	number := func(b []byte) float64 { return float64(math.Float32frombits(binary.LittleEndian.Uint32(b))) }
 	return search(r, func(b []byte, last bool) int {
 		for i := 0; ; {
 			j := bytes.IndexByte(b[i:], entityMarker)
@@ -301,10 +306,14 @@ func readBinary(r io.Reader, add func(placed)) error {
 				continue
 			}
 			p := placed{def: guid(b[i+1 : i+17])}
-			if i+size <= len(b) {
-				for k := range p.turn {
-					p.turn[k] = float64(math.Float32frombits(binary.LittleEndian.Uint32(b[i+turn+4*k:])))
+			if i+placeEnd <= len(b) {
+				for k := range p.at {
+					p.at[k] = number(b[i+placeAt+4*k:])
 				}
+				for k := range p.turn {
+					p.turn[k] = number(b[i+turn+4*k:])
+				}
+				p.paint, p.painted = paintIn(b[i+placeEnd : min(i+size, len(b))])
 			}
 			add(p)
 			i += 17
@@ -312,8 +321,41 @@ func readBinary(r io.Reader, add func(placed)) error {
 	})
 }
 
+// Behind a colour come 1 for how opaque it is, 1 for finished and 1 for undamaged.
+var afterPaint = bytes.Repeat([]byte{0, 0, 0x80, 0x3f}, 3)
+
+// paintIn finds the paint in what follows a block's rotation. Blocks that are
+// damaged or not finished are left without.
+func paintIn(b []byte) (c Color, ok bool) {
+	for from := 0; ; {
+		i := bytes.Index(b[from:], afterPaint)
+		if i < 0 {
+			return c, false
+		}
+		i += from
+		// A colour of full brightness ends in a 1 itself.
+		for bytes.HasPrefix(b[i+4:], afterPaint) {
+			i += 4
+		}
+		// If another block starts before that, the paint is not of this one.
+		if bytes.Contains(b[:i], childTransform[:]) {
+			return c, false
+		}
+		if i >= 12 {
+			for k := range c {
+				c[k] = math.Float32frombits(binary.LittleEndian.Uint32(b[i-12+4*k:]))
+			}
+			if c.valid() {
+				return c, true
+			}
+		}
+		from = i + 1
+	}
+}
+
 var entityRe = regexp.MustCompile(`"Definition"\s*:\s*"([0-9a-fA-F-]{36})"\s*,\s*"ObjectBuilders"\s*:\s*\[\s*\{\s*"Key"\s*:\s*"([0-9a-fA-F-]{36})"` +
 	`(?:\s*,\s*"Value"\s*:\s*\{[^\[\]]*?"Orientation"\s*:\s*(\{[^{}]*\}))?`)
+var positionRe = regexp.MustCompile(`"Position"\s*:\s*(\{[^{}]*\})`)
 
 func readJSON(r io.Reader, add func(placed)) error {
 	return search(r, func(b []byte, last bool) int {
@@ -335,6 +377,10 @@ func readJSON(r io.Reader, add func(placed)) error {
 			var q struct{ X, Y, Z, W float64 }
 			if m[6] >= 0 && json.Unmarshal(b[m[6]:m[7]], &q) == nil {
 				p.turn = quat{q.X, q.Y, q.Z, q.W}
+				var at struct{ X, Y, Z float64 }
+				if pos := positionRe.FindSubmatch(b[m[5]:m[6]]); pos != nil && json.Unmarshal(pos[1], &at) == nil {
+					p.at = [3]float64{at.X, at.Y, at.Z}
+				}
 			}
 			add(p)
 		}
@@ -392,4 +438,13 @@ func parseGUID(s string) (guid, bool) {
 	g[0], g[1], g[2], g[3] = b[3], b[2], b[1], b[0]
 	g[4], g[5], g[6], g[7] = b[5], b[4], b[7], b[6]
 	return g, true
+}
+
+// Names returns the names of all known blocks by the ID of their definition.
+func Names() map[string]string {
+	var names map[string]string
+	if err := json.Unmarshal(blockMapJSON, &names); err != nil {
+		panic(err)
+	}
+	return names
 }

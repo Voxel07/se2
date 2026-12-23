@@ -5,3 +5,5 @@ bin/
 *.log
 # The graph itself is shared, what graphify needs to build it is not.
 graphify-out/*
+# The game's 3D models belong to Keen Software House.
+/models/

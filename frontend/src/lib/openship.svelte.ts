@@ -1,0 +1,174 @@
+import { api, ApiError } from './api.ts'
+import { emptyPlan } from './calc.ts'
+import type { Ship } from './edit.ts'
+import { local } from './local.ts'
+import { countBlocks, keepDirections, planBlocks, signature } from './shipstats.ts'
+import { app, notify } from './state.svelte.ts'
+import type { PlanData } from './types.ts'
+
+const PREFIX = 'se2planner.ship.'
+/** Which build belongs to a blueprint, and the blocks that the 3D view gave it. */
+interface Link { id: string; blocks: string }
+const links = {
+  get(key: string): Link | undefined {
+    try {
+      return JSON.parse(localStorage.getItem(PREFIX + key) ?? 'null') ?? undefined
+    } catch { /* Storage is switched off. */ }
+  },
+  set(key: string, link: Link) {
+    try {
+      localStorage.setItem(PREFIX + key, JSON.stringify(link))
+    } catch { /* Then the blueprint gets a new build the next time. */ }
+  },
+}
+
+/** A short number for a text. crypto.subtle is only there on https. */
+function digest(text: string) {
+  let n = 0
+  for (let i = 0; i < text.length; i++) n = (Math.imul(n, 31) + text.charCodeAt(i)) | 0
+  return (n >>> 0).toString(36)
+}
+/** The server takes names of up to 190 bytes. */
+function short(name: string) {
+  let n = name.trim() || 'Imported ship'
+  while (new TextEncoder().encode(n).length > 190) n = n.slice(0, -1)
+  return n
+}
+
+/** The ship in the 3D view. It stays open while other pages are looked at, and its blocks go
+ *  into a build, which shows its weight, thrust and flight time. */
+class OpenShip {
+  ship = $state.raw<Ship>()
+  name = $state('')
+  file = $state.raw<{ file: File; info?: File }>()
+  /** Whether it was being edited when the page was left. */
+  editing = false
+  /** The UUID of its build, once it has one. */
+  build = $state<string>()
+  sharing = $state(false)
+  private key?: string
+  /** For browsers without room for a copy of the build. */
+  private data?: PlanData
+  private wrote = ''
+  private soon?: ReturnType<typeof setTimeout>
+  private later?: ReturnType<typeof setTimeout>
+  private running?: Promise<void>
+
+  open(ship: Ship, name: string, file?: File, info?: File) {
+    void this.flush()
+    this.ship = ship
+    this.name = name
+    this.file = file && { file, info }
+    this.build = undefined
+    this.editing = false
+    // Many files without a name of their own are called the same.
+    this.key = file && (name === 'Imported ship' ? `${name} ${digest(signature(this.blocks()))}` : name)
+    // A new ship gets its build when someone asks for it, not for every first try.
+    if (file) void this.share()
+  }
+  close() {
+    void this.flush()
+    this.ship = this.file = this.build = this.key = undefined
+    this.editing = false
+  }
+
+  private blocks = () => planBlocks(countBlocks(this.ship!), app.entries).blocks
+
+  /** Finds the build of the ship, or makes one. */
+  async share(): Promise<string | undefined> {
+    const { ship, key } = this
+    if (!ship || this.sharing) return
+    this.sharing = true
+    try {
+      const link = key ? links.get(key) : undefined, old = link && (await this.current(link.id))
+      if (this.ship !== ship) return
+      // Once someone has changed its blocks by hand, a build is no longer that of the ship.
+      if (old && signature(old.data.blocks) === link!.blocks) {
+        this.take(old.id, old.data)
+        this.put()
+      } else {
+        const p = await api.createPlan(short(this.name), { ...emptyPlan(), blocks: this.blocks() })
+        local.put({ ...p, mine: true })
+        if (this.ship !== ship) return
+        this.take(p.id, p.data)
+        notify('Added to your builds.')
+        this.put() // what changed in the meantime
+      }
+      return this.build
+    } catch (e) {
+      notify(`The ship could not be added to your builds: ${(e as Error).message}`, true)
+    } finally {
+      this.sharing = false
+      // Another one was opened meanwhile.
+      if (this.ship !== ship && this.file && !this.build) void this.share()
+    }
+  }
+  private take(id: string, data: PlanData) {
+    this.build = id
+    this.data = data
+    this.wrote = signature(data.blocks)
+    if (this.key) links.set(this.key, { id, blocks: this.wrote })
+  }
+  private async current(id: string) {
+    try {
+      const p = await api.plan(id), copy = local.get(p.id)
+      if (p.mine) return copy?.unsaved && copy.data ? { id: p.id, data: copy.data } : { id: p.id, data: p.data }
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 404)) throw e
+    }
+  }
+
+  /** Call it after every change of the ship. */
+  changed() {
+    if (!this.build) return
+    clearTimeout(this.soon)
+    this.soon = setTimeout(() => this.put(), 300)
+  }
+  /** Puts the blocks into the browser's copy of the build at once, where other tabs see them, and
+   *  sends it to the server every few seconds, as the page of a build does. */
+  private put() {
+    clearTimeout(this.soon)
+    const { build: id, ship } = this
+    if (!id || !ship) return
+    const copy = local.get(id), data = copy?.data ?? this.data!
+    if (signature(data.blocks) !== this.wrote) {
+      this.build = undefined
+      notify('The blocks of the build were changed by hand, so the ship gets a new one.')
+      return void this.share()
+    }
+    const blocks = keepDirections(this.blocks(), data.blocks)
+    if (JSON.stringify(blocks) === JSON.stringify(data.blocks)) return
+    this.take(id, { ...data, blocks })
+    local.put({ id, name: copy?.name ?? short(this.name), mine: true, updatedAt: copy?.updatedAt ?? new Date().toISOString(), data: this.data, unsaved: true })
+    this.later ??= setTimeout(() => void this.send(id), Math.max(0.5, app.me.saveSeconds) * 1000)
+  }
+  private send(id: string): Promise<void> {
+    clearTimeout(this.later)
+    this.later = undefined
+    const mine = this.data!, name = short(this.name)
+    return (this.running = (this.running ?? Promise.resolve()).then(async () => {
+      const copy = local.get(id), data = copy?.data ?? mine, sent = JSON.stringify(data)
+      try {
+        const p = await api.savePlan(id, copy?.name ?? name, data), now = local.get(id)
+        if (!now || JSON.stringify(now.data) === sent) local.put({ ...p, data, mine: true })
+      } catch (e) {
+        const code = e instanceof ApiError ? e.status : 0
+        if (code === 404) {
+          // Deleted on the Builds page.
+          local.forget(id)
+          if (this.build === id) this.build = undefined
+        } else if (this.build === id && (!code || code === 429 || code >= 500)) this.later ??= setTimeout(() => void this.send(id), 10_000)
+        // Otherwise the copy in the browser is sent when the list of builds is opened.
+      }
+    }))
+  }
+  /** Sends what has not been sent yet. */
+  flush(): Promise<void> {
+    this.put()
+    return this.later && this.build ? this.send(this.build) : (this.running ?? Promise.resolve())
+  }
+}
+export const open = new OpenShip()
+
+addEventListener('beforeunload', (e) => { if (open.ship?.unsaved) e.preventDefault() })
+addEventListener('pagehide', () => void open.flush())

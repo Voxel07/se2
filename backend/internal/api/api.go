@@ -2,9 +2,11 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"image/png"
 	"io"
 	"log/slog"
 	"net/http"
@@ -39,10 +41,12 @@ const (
 )
 
 type Server struct {
-	Store        *store.Store
-	Sync         *wiki.Syncer
-	Log          *slog.Logger
-	StaticDir    string
+	Store     *store.Store
+	Sync      *wiki.Syncer
+	Log       *slog.Logger
+	StaticDir string
+	// ModelsDir may hold 3D models for the blueprint view, see models.go.
+	ModelsDir    string
 	SecureCookie bool
 	Traffic      *Traffic
 	Auth         *Auth // nil when no login is set up
@@ -93,6 +97,11 @@ func (s *Server) Handler() http.Handler {
 	route("DELETE /api/plans/{id}", s.deletePlan)
 	route("POST /api/plans/{id}/copy", s.copyPlan)
 	route("POST /api/blueprints", s.readBlueprint)
+	route("GET /api/blueprints/blocks", func(http.ResponseWriter, *http.Request) (any, error) { return blueprint.Placeable(), nil })
+	route("POST /api/blueprints/edit", s.editBlueprint)
+	route("GET /api/models", s.listModels)
+	mux.HandleFunc("GET /models/{file}", s.model)
+	mux.HandleFunc("GET /models/{level}/{file}", s.model)
 	route("GET /api/me", s.getMe)
 	mux.HandleFunc("GET /api/auth/login", s.login)
 	mux.HandleFunc("GET "+callbackPath, s.loginCallback)
@@ -122,7 +131,8 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+		// blob: is how three.js reads the pictures inside a 3D model.
+		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; connect-src 'self' blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")
 		h.Set("Cross-Origin-Opener-Policy", "same-origin")
@@ -449,10 +459,23 @@ func (s *Server) copyPlan(w http.ResponseWriter, r *http.Request) (any, error) {
 
 // --- blueprints ---
 
-func (s *Server) readBlueprint(w http.ResponseWriter, r *http.Request) (any, error) {
+// uploaded takes a form with files and waits until there is room to work on it. done
+// has to be called afterwards.
+func (s *Server) uploaded(w http.ResponseWriter, r *http.Request) (done func(), err error) {
+	var undo []func()
+	release := func() {
+		for _, f := range slices.Backward(undo) {
+			f()
+		}
+	}
+	defer func() {
+		if err != nil {
+			release()
+		}
+	}()
 	select {
 	case s.uploads <- struct{}{}:
-		defer func() { <-s.uploads }()
+		undo = append(undo, func() { <-s.uploads })
 	default:
 		return nil, httpError{http.StatusServiceUnavailable, "too many blueprints are being read, try again in a moment"}
 	}
@@ -465,21 +488,35 @@ func (s *Server) readBlueprint(w http.ResponseWriter, r *http.Request) (any, err
 		}
 		return nil, bad("no file was uploaded")
 	}
-	defer r.MultipartForm.RemoveAll()
+	undo = append(undo, func() { r.MultipartForm.RemoveAll() })
+	select {
+	case s.imports <- struct{}{}:
+		undo = append(undo, func() { <-s.imports })
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	}
+	return release, nil
+}
+
+func (s *Server) readBlueprint(w http.ResponseWriter, r *http.Request) (any, error) {
+	done, err := s.uploaded(w, r)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	f, head, err := r.FormFile("file")
 	if err != nil {
 		return nil, bad("no file was uploaded")
 	}
 	defer f.Close()
-	select {
-	case s.imports <- struct{}{}:
-		defer func() { <-s.imports }()
-	case <-r.Context().Done():
-		return nil, r.Context().Err()
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), importTime)
 	defer cancel()
-	res, err := blueprint.Parse(ctx, head.Filename, f, head.Size)
+	var res any
+	if r.URL.Query().Has("blocks") { // every block with its place, for the 3D view
+		res, err = blueprint.ParseView(ctx, head.Filename, f, head.Size)
+	} else {
+		res, err = blueprint.Parse(ctx, head.Filename, f, head.Size)
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return nil, httpError{http.StatusUnprocessableEntity, "reading the blueprint took too long"}
 	}
@@ -487,6 +524,76 @@ func (s *Server) readBlueprint(w http.ResponseWriter, r *http.Request) (any, err
 		return nil, httpError{http.StatusUnprocessableEntity, err.Error()}
 	}
 	return res, nil
+}
+
+// editBlueprint makes a blueprint out of what was changed in the 3D view. The form has
+// "changes" as JSON, "file" with the blueprint that was opened unless the ship is new,
+// "info" with its .container-info and "icon" with a picture. Nothing is kept.
+func (s *Server) editBlueprint(w http.ResponseWriter, r *http.Request) (any, error) {
+	done, err := s.uploaded(w, r)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	part := func(name string, most int64) ([]byte, error) {
+		f, head, err := r.FormFile(name)
+		if err != nil {
+			return nil, nil
+		}
+		defer f.Close()
+		if head.Size > most {
+			return nil, bad("the " + name + " is too large")
+		}
+		return io.ReadAll(f)
+	}
+	var e struct {
+		blueprint.Changes
+		PCU int `json:"pcu"`
+	}
+	text, err := part("changes", maxBlueprint)
+	if err != nil {
+		return nil, err
+	}
+	if json.Unmarshal(text, &e) != nil {
+		return nil, bad("the changes could not be read")
+	}
+	e.Name = strings.TrimSpace(e.Name)
+	if e.Name == "" || utf8.RuneCountInString(e.Name) > 100 || e.PCU < 0 {
+		return nil, bad("the ship needs a name of at most 100 letters")
+	}
+	info, err := part("info", 64<<10)
+	if err != nil {
+		return nil, err
+	}
+	icon, err := part("icon", 512<<10)
+	if err != nil {
+		return nil, err
+	}
+	if icon != nil {
+		// The game shows pictures of this size.
+		if c, err := png.DecodeConfig(bytes.NewReader(icon)); err != nil || c.Width != 200 || c.Height != 200 {
+			return nil, bad("the icon has to be a PNG picture of 200 x 200 pixels")
+		}
+	}
+	var out *blueprint.Files
+	if f, head, ferr := r.FormFile("file"); ferr == nil {
+		defer f.Close()
+		out, err = blueprint.Save(f, head.Size, &e.Changes)
+	} else {
+		out, err = blueprint.Save(nil, 0, &e.Changes)
+	}
+	if err != nil {
+		return nil, httpError{http.StatusUnprocessableEntity, err.Error()}
+	}
+	var z bytes.Buffer
+	if err := out.Pack(&z, e.Name, e.PCU, icon, info, time.Now()); err != nil {
+		return nil, err
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Write(z.Bytes())
+	}), nil
 }
 
 // static serves the built frontend. Unknown paths get index.html, because the

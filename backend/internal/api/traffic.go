@@ -200,7 +200,7 @@ func isLimited(p string) bool {
 
 // cost is how many requests one counts as. Blueprints are far more work than anything else.
 func (t *Traffic) cost(p string) float64 {
-	if p == "/api/blueprints" {
+	if p == "/api/blueprints" || p == "/api/blueprints/edit" {
 		return max(1, float64(t.perMinute)/uploadsPerMinute)
 	}
 	return 1

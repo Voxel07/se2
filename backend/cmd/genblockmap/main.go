@@ -10,31 +10,17 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
+
+	"se2planner/internal/gamefiles"
 )
 
-type def struct {
-	path  string
-	Type  string `json:"$Type"`
-	Value struct {
-		Guid                string
-		UIData              struct{ Name string }
-		DisplaySizeOverride float64
-	} `json:"$Value"`
-	raw []byte
-}
-
-var (
-	refRe  = regexp.MustCompile(`"Definition": "([0-9a-f-]{36})"`)
-	sizeRe = regexp.MustCompile(`(\d+)`)
-)
+var sizeRe = regexp.MustCompile(`(\d+)`)
 
 // Some definitions take their display name from a parent definition that the
 // files do not link to in a readable way.
@@ -79,7 +65,7 @@ func main() {
 	if *game == "" {
 		log.Fatal("-game is required")
 	}
-	content := filepath.Join(*game, "GameData", "Vanilla", "Content")
+	content := gamefiles.Content(*game)
 
 	names := map[string]string{}
 	b, err := os.ReadFile(filepath.Join(content, "MainMenuData/Texts/en-US/BlockNames.loc-texts"))
@@ -90,21 +76,24 @@ func main() {
 		log.Fatal(err)
 	}
 
-	defs := load(filepath.Join(content, "Blocks"), filepath.Join(content, "Armors"))
-	byGuid := map[string]*def{}
+	defs, err := gamefiles.Defs(content)
+	if err != nil {
+		log.Fatal(err)
+	}
+	byGuid := map[string]*gamefiles.Def{}
 	for _, d := range defs {
 		byGuid[d.Value.Guid] = d
 	}
 
 	result, unnamed := map[string]string{}, 0
 	for _, d := range defs {
-		base := filepath.Base(d.path)
+		base := filepath.Base(d.Path)
 		if !strings.HasSuffix(d.Type, "EntityCompositeDefinitionObjectBuilder") || strings.Contains(base, "Client") {
 			continue
 		}
 		isBlock, name, override := false, "", 0.0
-		for _, m := range refRe.FindAllSubmatch(d.raw, -1) {
-			ref := byGuid[string(m[1])]
+		for _, id := range d.Refs() {
+			ref := byGuid[id]
 			if ref == nil || !strings.Contains(ref.Type, "BlockDefinition") {
 				continue
 			}
@@ -132,7 +121,7 @@ func main() {
 		text = strings.Replace(text, " (No Functionality)", "", 1)
 		if override > 0 {
 			text += " " + strconv.FormatFloat(override, 'f', -1, 64) + " m"
-		} else if s := size(d.path); s != "" {
+		} else if s := size(d.Path); s != "" {
 			text += " " + s + " m"
 		}
 		if shown, ok := displayedAs[text]; ok {
@@ -161,42 +150,4 @@ func size(path string) string {
 		}
 	}
 	return ""
-}
-
-func load(roots ...string) []*def {
-	var (
-		wg   sync.WaitGroup
-		mu   sync.Mutex
-		defs []*def
-		sem  = make(chan struct{}, 16)
-	)
-	for _, root := range roots {
-		err := filepath.WalkDir(root, func(p string, e fs.DirEntry, err error) error {
-			if err != nil || e.IsDir() || filepath.Ext(p) != ".def" {
-				return err
-			}
-			wg.Go(func() {
-				sem <- struct{}{}
-				defer func() { <-sem }()
-				b, err := os.ReadFile(p)
-				if err != nil {
-					return
-				}
-				b = bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))
-				d := &def{path: p, raw: b}
-				if json.Unmarshal(b, d) != nil || d.Value.Guid == "" {
-					return
-				}
-				mu.Lock()
-				defs = append(defs, d)
-				mu.Unlock()
-			})
-			return nil
-		})
-		if err != nil {
-			log.Fatal(err)
-		}
-	}
-	wg.Wait()
-	return defs
 }

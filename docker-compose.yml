@@ -42,6 +42,7 @@ services:
       TRUST_PROXY: ${TRUST_PROXY:-true}
       RATE_LIMIT: ${RATE_LIMIT:-300}
       SAVE_SECONDS: ${SAVE_SECONDS:-10}
+      MODELS_DIR: /models
       # Most MB visitors may save. When that is reached, builds nobody opened for this many
       # days are deleted, the oldest first. Below it, builds are kept forever.
       MAX_STORAGE_MB: ${MAX_STORAGE_MB:-1000}
@@ -53,6 +54,8 @@ services:
       OIDC_ADMIN_GROUP: ${OIDC_ADMIN_GROUP:-}
     ports:
       - "${APP_BIND:-127.0.0.1}:${APP_PORT:-8090}:8090"
+    volumes:
+      - ${MODELS_DIR:-./models}:/models:ro
     # If someone found a way into the server, it could do little from there.
     read_only: true
     tmpfs:

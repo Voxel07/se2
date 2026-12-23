@@ -1,0 +1,48 @@
+name: se2planner
+
+services:
+  app:
+    image: ghcr.io/voxel07/se2:latest
+    restart: unless-stopped
+    container_name: se2planner
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+    environment:
+      # Put together from the DB_ settings in .env. The planner waits until the database answers.
+      DATABASE_DSN: ${DB_USER:-se2}:${DB_PASSWORD:?set it in .env}@tcp(${DB_HOST:-mariadb_12_3}:3306)/${DB_NAME:-se2}
+      LISTEN_ADDR: 0.0.0.0:8090
+      COOKIE_SECURE: ${COOKIE_SECURE:-}
+      TRUST_PROXY: ${TRUST_PROXY:-true}
+      RATE_LIMIT: ${RATE_LIMIT:-300}
+      SAVE_SECONDS: ${SAVE_SECONDS:-10}
+      MODELS_DIR: /models
+      MAX_STORAGE_MB: ${MAX_STORAGE_MB:-1000}
+      MAX_BUILD_AGE_DAYS: ${MAX_BUILD_AGE_DAYS:-365}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_ADMIN_GROUP: ${OIDC_ADMIN_GROUP:-}
+    volumes:
+      - ${MODELS_DIR:-./models}:/models:ro
+    # No ports: only the proxy reaches the planner, through their shared network.
+    networks:
+      - mariadb_network
+      - proxy_network
+    # If someone found a way into the server, it could do little from there.
+    read_only: true
+    tmpfs:
+      - /tmp:size=300m # uploaded blueprints, at most four of 64 MB
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+
+# Both belong to the other compose files, so those have to be started first.
+networks:
+  mariadb_network:
+    external: true
+    name: my_mariadb_network
+  proxy_network:
+    external: true
+    name: my_proxy_network
