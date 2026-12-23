@@ -55,7 +55,7 @@ func (s *Store) measure(ctx context.Context) error {
 	}
 	rows.Close()
 	var total, traffic int64
-	err = s.db.QueryRowContext(ctx, `SELECT (SELECT COALESCE(SUM(bytes), 0) + COUNT(*) * ? FROM plans) + (SELECT COALESCE(SUM(bytes), 0) + COUNT(*) * ? FROM change_requests),
+	err = s.db.QueryRowContext(ctx, `SELECT (SELECT COALESCE(SUM(bytes + blueprint_bytes), 0) + COUNT(*) * ? FROM plans) + (SELECT COALESCE(SUM(bytes), 0) + COUNT(*) * ? FROM change_requests),
 		(SELECT COALESCE(SUM(data_length + index_length), 0) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name IN ('traffic', 'visits'))`,
 		rowSize, rowSize).Scan(&total, &traffic)
 	if err != nil {
@@ -104,7 +104,7 @@ func (s *Store) deleteUnopened(ctx context.Context, enough int64) (freed int64, 
 		}
 	}()
 	batch := func() (n int, err error) {
-		rows, err := s.db.QueryContext(ctx, `DELETE FROM plans WHERE opened_at < ? ORDER BY opened_at LIMIT 50 RETURNING bytes`, before)
+		rows, err := s.db.QueryContext(ctx, `DELETE FROM plans WHERE opened_at < ? ORDER BY opened_at LIMIT 50 RETURNING bytes + blueprint_bytes`, before)
 		if err != nil {
 			return 0, err
 		}

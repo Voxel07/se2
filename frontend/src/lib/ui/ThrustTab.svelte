@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { applyPicks, cargoShare, idleThrusters, LARGE_FROM_M, maxLoad, mismatched, motion, recommend, sameThrusters, switchThrusters, THRUSTER_CLASSES, thrustByDirection, tilts, upgrades, type Line, type Recommendation, type Weight } from '../calc.ts'
+  import { applyPicks, cargoShare, idleThrusters, LARGE_FROM_M, maxLoad, mismatched, motion, recommend, sameThrusters, switchThrusters, takeBack, THRUSTER_CLASSES, thrustByDirection, tilts, upgrades, type Line, type Recommendation, type Weight } from '../calc.ts'
   import { angle, distance, force, fromUnit, mass, num, pct, rate, seconds, splitSize, SPEED_UNITS, toUnit, type SpeedUnit } from '../format.ts'
   import { app, catalog, notify, setSpeedUnit } from '../state.svelte.ts'
   import type { Entry, PlanBlock, PlanData, SizePref } from '../types.ts'
@@ -58,11 +58,15 @@
     classes.map((c) => recommend(c, lines, catalog(), s, true)).filter((p) => p.removed.length && (p.problem || !sameThrusters(p, lines))),
   )
   const current = $derived(swaps[0]?.removed.map((r) => `${num(r.count)} × ${r.entry.name}`).join(', '))
-  let before = $state.raw<PlanBlock[]>()
+  let swapped = $state.raw<{ before: PlanBlock[]; after: PlanBlock[] }>()
   function change(blocks: PlanBlock[], text: string) {
-    before = $state.snapshot(data.blocks) as PlanBlock[]
+    swapped = { before: $state.snapshot(data.blocks), after: $state.snapshot(blocks) }
     data.blocks = blocks
     notify(text)
+  }
+  function undo() {
+    data.blocks = takeBack($state.snapshot(data.blocks), swapped!.before, swapped!.after)
+    swapped = undefined
   }
   function pickSize(v: SizePref) {
     // Starts with the thrusters the ship has.
@@ -172,8 +176,8 @@
       {/if}
     </section>
 
-    {#if before && !readonly}
-      <p class="note row spread"><span>The thrusters were changed.</span><button type="button" onclick={() => { data.blocks = before!; before = undefined }}>Undo</button></p>
+    {#if swapped && !readonly}
+      <p class="note row spread"><span>The thrusters were changed.</span><button type="button" onclick={undo}>Undo</button></p>
     {/if}
     {#if wrong}{@render switching()}{/if}
 

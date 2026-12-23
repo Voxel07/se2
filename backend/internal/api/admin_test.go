@@ -23,8 +23,7 @@ import (
 // provider is a small OpenID Connect server that lets one user in.
 type provider struct {
 	*httptest.Server
-	groups []string
-	nonce  string // replaces the right one when set
+	nonce string // replaces the right one when set
 }
 
 func newProvider(t *testing.T) *provider {
@@ -69,7 +68,7 @@ func newProvider(t *testing.T) *provider {
 		}
 		id, _ := jwt.Signed(signer).Claims(map[string]any{
 			"iss": p.URL + "/", "aud": "planner", "sub": "1", "exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(),
-			"nonce": nonce, "preferred_username": "ada", "groups": p.groups,
+			"nonce": nonce, "preferred_username": "ada",
 		}).Serialize()
 		reply(w, map[string]any{"access_token": "a", "token_type": "Bearer", "id_token": id})
 	})
@@ -99,22 +98,16 @@ func TestAdminNeedsTheLogin(t *testing.T) {
 	c.do("POST", "/api/sync", map[string]any{}, 401)
 
 	idp := newProvider(t)
-	idp.groups = []string{"users"}
-	auth, err := NewAuth(idp.URL+"/", "planner", "secret", srv.URL+"/", "se2 admins")
+	auth, err := NewAuth(idp.URL+"/", "planner", "secret", srv.URL+"/")
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.Auth = auth
-	if at := signIn(t, c); at != "/admin?login=denied" {
-		t.Fatal("someone outside the group got to", at)
-	}
-	c.do("GET", paths[0], nil, 401)
-
-	idp.groups = append(idp.groups, "se2 admins")
 	idp.nonce = "other"
 	if at := signIn(t, c); at != "/admin?login=failed" {
 		t.Fatal("a wrong nonce got to", at)
 	}
+	c.do("GET", paths[0], nil, 401)
 	idp.nonce = ""
 	// An answer that this browser did not ask for.
 	stranger := session(t, srv)

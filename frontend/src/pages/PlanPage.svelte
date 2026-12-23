@@ -17,6 +17,8 @@
   let data = $state<PlanData>()
   let mine = $state(true)
   let updatedAt = $state('')
+  /** Whether a ship was saved with it. */
+  let ship = $state(false)
   let problem = $state<'missing' | 'offline'>()
   let kept = $state.raw<LocalBuild>()
   let dialog = $state<'import' | 'share'>()
@@ -45,6 +47,7 @@
       }
       name = p.name
       mine = p.mine
+      ship = !!p.blueprint
       updatedAt = p.updatedAt
       data = normalizePlan(p.data)
       saved = current()
@@ -167,7 +170,7 @@
     if (!inBrowser) e.preventDefault()
   }
 
-  function merge(_: string, blocks: PlanBlock[]) {
+  async function merge(_: string, blocks: PlanBlock[], file?: File) {
     for (const b of blocks) {
       const old = data!.blocks.find((x) => x.slug === b.slug)
       if (old) {
@@ -177,6 +180,8 @@
       else data!.blocks.push(b)
     }
     dialog = undefined
+    if (file && !(await attempt(() => api.savePlanBlueprint(planId, file)))) return
+    if (file) ship = true
     notify('Blueprint added.')
   }
   async function copy() {
@@ -201,6 +206,7 @@
 
 {#snippet actions()}
   {#if data && !problem}
+    {#if ship}<a class="button" href="/view/{planId}">3D view</a>{/if}
     {#if mine}<button type="button" onclick={() => (dialog = 'import')}>Import</button>{/if}
     <button type="button" onclick={() => { void flush(); dialog = 'share' }}>Share</button>
   {/if}
@@ -233,7 +239,7 @@
   {/if}
   <Planner bind:data readonly={!mine} />
 
-  {#if dialog === 'import'}<ImportDialog action="Add to this build" onclose={() => (dialog = undefined)} onimport={merge} />
+  {#if dialog === 'import'}<ImportDialog action="Add to this build" into={{ blocks: data.blocks.length > 0, ship }} onclose={() => (dialog = undefined)} onimport={merge} />
   {:else if dialog === 'share'}
     <Dialog title="Share this build" onclose={() => (dialog = undefined)}>
       <div class="stack">

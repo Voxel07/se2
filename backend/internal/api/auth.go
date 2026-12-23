@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -39,7 +38,7 @@ func cookieFor(name string, secure bool) string {
 // Auth signs administrators in with OpenID Connect, for example with Authentik.
 // Sessions are kept in memory: after a restart administrators sign in again.
 type Auth struct {
-	issuer, clientID, clientSecret, publicURL, group string
+	issuer, clientID, clientSecret, publicURL string
 
 	client   *http.Client
 	mu       sync.Mutex
@@ -53,8 +52,8 @@ type adminSession struct {
 }
 
 // NewAuth returns nil when no issuer is set. Then nobody is an administrator.
-// With a group, only its members are.
-func NewAuth(issuer, clientID, clientSecret, publicURL, group string) (*Auth, error) {
+// Otherwise everyone is whom the issuer lets in.
+func NewAuth(issuer, clientID, clientSecret, publicURL string) (*Auth, error) {
 	if issuer == "" {
 		return nil, nil
 	}
@@ -66,7 +65,7 @@ func NewAuth(issuer, clientID, clientSecret, publicURL, group string) (*Auth, er
 		return nil, errors.New("OIDC_ISSUER needs PUBLIC_URL, the address of the planner, for example https://se2.example.com")
 	}
 	return &Auth{
-		issuer: issuer, clientID: clientID, clientSecret: clientSecret, group: group,
+		issuer: issuer, clientID: clientID, clientSecret: clientSecret,
 		publicURL: u.Scheme + "://" + u.Host,
 		client:    &http.Client{Timeout: 10 * time.Second},
 		sessions:  map[store.Owner]adminSession{},
@@ -143,8 +142,6 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, cfg.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)), http.StatusSeeOther)
 }
 
-var errNotAdmin = errors.New("not an administrator")
-
 func (s *Server) loginCallback(w http.ResponseWriter, r *http.Request) {
 	if s.Auth == nil {
 		http.Redirect(w, r, "/admin", http.StatusSeeOther)
@@ -154,11 +151,7 @@ func (s *Server) loginCallback(w http.ResponseWriter, r *http.Request) {
 	name, err := s.Auth.finish(r)
 	if err != nil {
 		s.Log.Warn("sign-in failed", "error", err)
-		reason := "failed"
-		if errors.Is(err, errNotAdmin) {
-			reason = "denied"
-		}
-		http.Redirect(w, r, "/admin?login="+reason, http.StatusSeeOther)
+		http.Redirect(w, r, "/admin?login=failed", http.StatusSeeOther)
 		return
 	}
 	token := store.NewID() + store.NewID()
@@ -207,9 +200,8 @@ func (a *Auth) finish(r *http.Request) (string, error) {
 		return "", errors.New("nonce does not match")
 	}
 	var claims struct {
-		Name     string   `json:"name"`
-		Username string   `json:"preferred_username"`
-		Groups   []string `json:"groups"`
+		Name     string `json:"name"`
+		Username string `json:"preferred_username"`
 	}
 	if err := id.Claims(&claims); err != nil {
 		return "", err
@@ -219,9 +211,6 @@ func (a *Auth) finish(r *http.Request) (string, error) {
 			claims.Name = n
 			break
 		}
-	}
-	if a.group != "" && !slices.Contains(claims.Groups, a.group) {
-		return "", fmt.Errorf("%w: %s is not in the group %s", errNotAdmin, claims.Name, a.group)
 	}
 	return claims.Name, nil
 }

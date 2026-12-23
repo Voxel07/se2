@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { assigned, removeOne, setDirection, unitMass, type Line } from '../calc.ts'
+  import { onDestroy } from 'svelte'
+  import { assigned, removeOne, setDirection, takeBack, unitMass, type Line } from '../calc.ts'
   import { mass, num, splitSize } from '../format.ts'
-  import { app } from '../state.svelte.ts'
+  import { app, closeToast, notify } from '../state.svelte.ts'
   import { DIRECTIONS, type Direction, type Entry, type PlanBlock, type PlanData } from '../types.ts'
   import Icon from './Icon.svelte'
   import Stepper from './Stepper.svelte'
@@ -40,6 +41,15 @@
   function remove(slug: string) {
     data.blocks = data.blocks.filter((b) => b.slug !== slug)
   }
+  /** One click can take away hundreds. */
+  function removeAll(b: PlanBlock, name: string) {
+    const before = $state.snapshot(data.blocks), after = before.filter((x) => x.slug !== b.slug)
+    const text = `Removed ${num(b.count)} × ${name}.`
+    remove(b.slug)
+    alerts.push(notify(text, false, () => (data.blocks = takeBack($state.snapshot(data.blocks), before, after))))
+  }
+  const alerts: number[] = []
+  onDestroy(() => alerts.forEach(closeToast))
   function takeOne(slug: string) {
     const b = data.blocks.find((b) => b.slug === slug)
     if (!b) return
@@ -61,6 +71,8 @@
     void [query, category]
     shown = 60
   })
+
+  const planned = $derived(lines.reduce((n, l) => n + l.block.count, 0))
 </script>
 
 <div class={['cols', readonly && 'single']}>
@@ -96,7 +108,7 @@
 
   <section class="panel stack" aria-label="Planned blocks">
     <div class="row spread"><h2>Planned blocks</h2>
-      {#if lines.length}<span class="soft small">{num(lines.reduce((n, l) => n + l.block.count, 0))} blocks, {num(lines.reduce((n, l) => n + l.block.count * (l.entry.data.pcu ?? 0), 0))} PCU</span>{/if}
+      {#if lines.length}<span class="soft small">{num(planned)} {planned === 1 ? 'block' : 'blocks'}, {num(lines.reduce((n, l) => n + l.block.count * (l.entry.data.pcu ?? 0), 0))} PCU</span>{/if}
     </div>
     {#each groups as [name, group] (name)}
       <div>
@@ -113,7 +125,7 @@
                 {:else}
                   <Stepper label="Number of {entry.name}" value={block.count} onchange={(n) => setCount(block, n)} />
                 {/if}
-                {#if !readonly}<button type="button" class="plain x" onclick={() => remove(block.slug)} aria-label="Remove {entry.name}">✕</button>{/if}
+                {#if !readonly}<button type="button" class="plain x" onclick={() => removeAll(block, entry.name)} aria-label="Remove {entry.name}">✕</button>{/if}
               </div>
               {#if entry.data.thruster}
                 <div class="dirs">

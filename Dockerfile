@@ -16,7 +16,9 @@ FROM alpine:3
 RUN apk add --no-cache ca-certificates
 COPY --from=server /server /server
 COPY --from=web /src/dist /web
-ENV STATIC_DIR=/web LISTEN_ADDR=0.0.0.0:8090
+# The memory limit makes the server tidy up in time. Blueprints are read in a process of their
+# own that has another one, see backend/internal/unpack.
+ENV STATIC_DIR=/web LISTEN_ADDR=0.0.0.0:8090 GOMEMLIMIT=250MiB
 USER nobody
 EXPOSE 8090
 ENTRYPOINT ["/server"]

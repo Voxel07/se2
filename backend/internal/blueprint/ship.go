@@ -123,7 +123,7 @@ func (s spot) at() (p [3]float64) {
 // survey lists everything in the data, in the order of its numbers.
 func survey(t *table, data []byte) ([]thing, error) {
 	var all []thing
-	c := &copier{scan: scan{b: data}, src: t, dst: t}
+	c := &copier{scan: scan{b: data}, src: t, dst: t, looks: true}
 	c.object = func(id uint32, def guid) uint32 {
 		if int(id) != len(all) {
 			panic(errFormat)
@@ -353,7 +353,12 @@ func save(file []byte, e *Changes) (_ *Files, err error) {
 
 	to := types.clone()
 	current := -1
-	c := &copier{scan: scan{b: data}, src: types, dst: to}
+	size := len(data) + 4096
+	for _, b := range added {
+		size += len(samples[b.kind].record) + 64
+	}
+	// In one piece from the start: growing it would take more than twice as much memory.
+	c := &copier{scan: scan{b: data}, src: types, dst: to, out: make([]byte, 0, min(size, maxDecoded))}
 	seen := 0
 	c.object = func(uint32, guid) uint32 {
 		// Those of removed blocks are skipped, not seen.

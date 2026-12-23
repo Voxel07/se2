@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import {
   G, applyPicks, applyUpgrade, assigned, byProducer, cargoShare, cheapestMix, defaultSettings, efficiency, endurance, estimate, firstParts, flight, idleThrusters, isGenerator, maxLoad, mismatched, motion, normalizePlan, parts,
-  rawMaterials, fuels, recharge, recommend, removeOne, powerUsers, resolve, sameThrusters, setDirection, storageOptions, switchThrusters, thrustByDirection, tilts, unitMass, upgrades, weight, type Line,
+  rawMaterials, fuels, recharge, recommend, removeOne, powerUsers, resolve, sameThrusters, setDirection, storageOptions, switchThrusters, takeBack, thrustByDirection, tilts, unitMass, upgrades, weight, type Line,
 } from './calc.ts'
 import { fromUnit, splitSize, toUnit } from './format.ts'
 import type { Catalog, Entry, EntryData, PlanBlock, PlanData, PlanSettings } from './types.ts'
@@ -741,4 +741,44 @@ describe('better sizes', () => {
     expect(upgrades('thrusters', small, sized, settings({ sizePref: 'small' }))).toEqual([])
     expect(upgrades('thrusters', small, sized, settings({ sizePref: 'exact', thrusters: ['atmo-s'] }))).toEqual([])
   })
+})
+
+describe('takeBack', () => {
+  const cube = { slug: 'Cube', count: 5 }, small = { slug: 'Small', count: 10, dirs: { up: 6, down: 4 } }, large = { slug: 'Large', count: 2, dirs: { up: 1, down: 1 } }
+
+  test('undoes a change completely when nothing else happened', () => {
+    expect(takeBack([cube, large], [small, cube], [cube, large])).toEqual([small, cube])
+  })
+  test('keeps what was done since', () => {
+    // Three more cubes, a battery, and another large thruster that pushes left.
+    const now = [{ ...cube, count: 8 }, { slug: 'Large', count: 3, dirs: { up: 1, down: 1, left: 1 } }, { slug: 'Battery', count: 1 }]
+    expect(takeBack(now, [small, cube], [cube, large])).toEqual([small, { ...cube, count: 8 }, { slug: 'Large', count: 1, dirs: { left: 1 } }, { slug: 'Battery', count: 1 }])
+  })
+  test('never goes below nothing', () => {
+    expect(takeBack([cube], [small, cube], [cube, large])).toEqual([small, cube])
+    expect(takeBack([], [cube], [{ ...cube, count: 9 }])).toEqual([])
+  })
+})
+
+test('a block without a weight gets that of its parts, and is marked', () => {
+  const part = (item: string, critical: number, optional = 0) => ({ item, name: item, critical, optional })
+  const catalog: Catalog = new Map([
+    make('Plate', { mass: 20 }, 'item'), make('Tube', { mass: 5 }, 'item'), make('Dust', {}, 'item'),
+    make('Known', { mass: 7, components: [part('Plate', 1)] }), make('Unknown', { components: [part('Plate', 3, 1), part('Tube', 2)] }),
+    make('Hopeless', { components: [part('Plate', 1), part('Dust', 1)] }), make('Bare', {}),
+  ].map((e) => [e.slug, e]))
+  const { lines } = resolve({ blocks: ['Known', 'Unknown', 'Hopeless', 'Bare'].map((slug) => ({ slug, count: 2 })), have: {}, fuel: {}, settings: defaultSettings() }, catalog)
+  expect(lines.map((l) => [l.entry.data.mass, !!l.guessed])).toEqual([[7, false], [90, true], [0, false], [0, false]])
+  expect(weight(lines, 0).empty).toBe(194)
+  expect(catalog.get('Unknown')!.data.mass).toBe(0)
+})
+
+test('thin air is not the same as no air', () => {
+  const catalog: Catalog = new Map([thruster('Atmo', 'Atmospheric', 1, 100, 40_000, 50), thruster('Ion', 'Ion', 1, 100, 40_000, 50)].map((e) => [e.slug, e]))
+  const build: Line[] = [{ block: { slug: 'Cube', count: 1 }, entry: make('Cube', { mass: 500 }) }]
+  const problem = (cls: string, atmosphere: number) => recommend(cls, build, catalog, { ...defaultSettings(), gravity: 1, atmosphere }).problem
+  expect(problem('Atmospheric', 0)).toBe('Gives no thrust without an atmosphere.')
+  expect(problem('Atmospheric', 0.2)).toBe('The air is too thin here.')
+  expect(problem('Atmospheric', 1)).toBeUndefined()
+  expect(problem('Ion', 1)).toBe('Gives no thrust in an atmosphere.')
 })

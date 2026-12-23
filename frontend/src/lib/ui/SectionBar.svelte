@@ -3,6 +3,7 @@
   import type { Editor } from '../editor.svelte.ts'
   import { num } from '../format.ts'
   import type { Ship3D } from '../ship3d.ts'
+  import IconButton from './IconButton.svelte'
 
   /** cut is only to be read outside. */
   let { scene, editor, count, cut = $bindable() }: { scene: Ship3D; editor?: Editor; count: number; cut?: Cut } = $props()
@@ -46,7 +47,7 @@
 </script>
 
 {#if cut}
-  <div class="section small" role="group" aria-label="Section">
+  <div class="section small" role="group" aria-label="Section view">
     <label>Hide <select value={side} onchange={(e) => { hide(e.currentTarget.value as Side); scene.focus() }}>
       {#each Object.keys(sides) as s (s)}<option>{s}</option>{/each}
     </select></label>
@@ -54,20 +55,19 @@
     <input type="range" min={from} max={to} value={cut.at} oninput={(e) => go(e.currentTarget.valueAsNumber)} onpointerup={() => scene.focus()}
       aria-label="Place of the section" aria-valuetext="{num((cut.at - from) / 4)} metres" title=", and ." />
     <span class="n">{num((cut.at - from) / 4)} m</span>
-    <button type="button" class="plain" onclick={() => { toggle(); scene.focus() }} aria-label="Show all of the ship" title="C">✕</button>
+    <IconButton icon="close" label="Show all of the ship" keys="C" class="plain" onclick={() => { toggle(); scene.focus() }} />
   </div>
 {/if}
 
 <style>
   .section {
-    position: absolute; left: 10px; top: 10px; width: min(420px, calc(100% - 140px)); display: flex; align-items: center; gap: 8px;
+    position: absolute; left: 10px; top: 10px; width: min(420px, calc(100% - 192px)); display: flex; align-items: center; gap: 8px;
     padding: 4px 4px 4px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised);
   }
   label { display: flex; align-items: center; gap: 6px; }
   .section select { width: auto; min-height: 32px; padding: 2px 6px; }
   input { flex: 1 1 60px; }
   .n { min-width: 6ch; text-align: right; }
-  button { min-height: 32px; padding: 2px 10px; }
   @media (max-width: 560px) {
     .section { flex-wrap: wrap; justify-content: space-between; gap: 0 4px; width: calc(100% - 98px); padding-left: 8px; }
     input { order: 1; flex-basis: 100%; margin-right: 8px; }

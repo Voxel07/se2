@@ -380,6 +380,7 @@ func (s *Store) readCatalog(ctx context.Context) ([]catalog.Entry, error) {
 	}
 	catalog.ResolveBatteries(entries)
 	catalog.ResolvePower(entries)
+	catalog.TidyCategories(entries)
 	first, err := s.firstParts(ctx)
 	if err != nil {
 		return nil, err
@@ -516,16 +517,18 @@ type Plan struct {
 	Data      json.RawMessage `json:"data,omitempty"`
 	CreatedAt time.Time       `json:"createdAt"`
 	UpdatedAt time.Time       `json:"updatedAt"`
+	// Blueprint is the size of the ship's file, 0 if the build has none.
+	Blueprint int `json:"blueprint,omitempty"`
 	owner     Owner
 	openedAt  time.Time
 }
 
-const planCols = `id, name, data, created_at, updated_at, owner, opened_at`
+const planCols = `id, name, data, created_at, updated_at, blueprint_bytes, owner, opened_at`
 
 func scanPlan(r interface{ Scan(...any) error }) (*Plan, error) {
 	var p Plan
 	var data, owner []byte
-	err := r.Scan(&p.ID, &p.Name, &data, &p.CreatedAt, &p.UpdatedAt, &owner, &p.openedAt)
+	err := r.Scan(&p.ID, &p.Name, &data, &p.CreatedAt, &p.UpdatedAt, &p.Blueprint, &owner, &p.openedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -539,7 +542,7 @@ func scanPlan(r interface{ Scan(...any) error }) (*Plan, error) {
 
 // Plans lists the owner's builds without their data, which can be 256 KB each.
 func (s *Store) Plans(ctx context.Context, owner Owner) ([]*Plan, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, created_at, updated_at FROM plans WHERE owner = ? ORDER BY updated_at DESC`, owner[:])
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, created_at, updated_at, blueprint_bytes FROM plans WHERE owner = ? ORDER BY updated_at DESC`, owner[:])
 	if err != nil {
 		return nil, err
 	}
@@ -547,7 +550,7 @@ func (s *Store) Plans(ctx context.Context, owner Owner) ([]*Plan, error) {
 	plans := []*Plan{}
 	for rows.Next() {
 		p := &Plan{owner: owner}
-		if err := rows.Scan(&p.ID, &p.Name, &p.CreatedAt, &p.UpdatedAt); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.CreatedAt, &p.UpdatedAt, &p.Blueprint); err != nil {
 			return nil, err
 		}
 		plans = append(plans, p)
@@ -560,6 +563,10 @@ func (s *Store) plan(ctx context.Context, id string) (*Plan, error) {
 }
 
 func (s *Store) CreatePlan(ctx context.Context, owner Owner, name string, data json.RawMessage) (*Plan, error) {
+	return s.createPlan(ctx, owner, name, data, nil)
+}
+
+func (s *Store) createPlan(ctx context.Context, owner Owner, name string, data json.RawMessage, blueprint []byte) (*Plan, error) {
 	var n int
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM plans WHERE owner = ?`, owner[:]).Scan(&n); err != nil {
 		return nil, err
@@ -567,12 +574,12 @@ func (s *Store) CreatePlan(ctx context.Context, owner Owner, name string, data j
 	if n >= maxPlans {
 		return nil, ErrLimit
 	}
-	if err := s.reserve(ctx, len(data)+rowSize); err != nil {
+	if err := s.reserve(ctx, len(data)+len(blueprint)+rowSize); err != nil {
 		return nil, err
 	}
 	id := NewUUID()
-	_, err := s.db.ExecContext(ctx, `INSERT INTO plans (id, owner, name, data, created_at, updated_at, opened_at)
-		VALUES (?,?,?,?,UTC_TIMESTAMP(3),UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))`, id, owner[:], name, []byte(data))
+	_, err := s.db.ExecContext(ctx, `INSERT INTO plans (id, owner, name, data, blueprint, created_at, updated_at, opened_at)
+		VALUES (?,?,?,?,?,UTC_TIMESTAMP(3),UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))`, id, owner[:], name, []byte(data), blueprint)
 	if err != nil {
 		return nil, err
 	}
@@ -637,10 +644,73 @@ func (s *Store) CopyPlan(ctx context.Context, owner Owner, id string, grow func(
 	if err := s.opened(ctx, p); err != nil {
 		return nil, err
 	}
-	if err := grow(len(p.Data) + rowSize); err != nil {
+	var blueprint []byte
+	if p.Blueprint > 0 {
+		if blueprint, err = s.blueprint(ctx, p.ID); err != nil {
+			return nil, err
+		}
+	}
+	if err := grow(len(p.Data) + len(blueprint) + rowSize); err != nil {
 		return nil, err
 	}
-	return s.CreatePlan(ctx, owner, p.Name, p.Data)
+	return s.createPlan(ctx, owner, p.Name, p.Data, blueprint)
+}
+
+func (s *Store) blueprint(ctx context.Context, id string) (file []byte, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT blueprint FROM plans WHERE id = ? AND blueprint IS NOT NULL`, PlanID(id)).Scan(&file)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return file, err
+}
+
+// Blueprint returns the file of a build's ship to anyone who knows the UUID.
+func (s *Store) Blueprint(ctx context.Context, id string) ([]byte, error) {
+	p, err := s.plan(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.opened(ctx, p); err != nil {
+		return nil, err
+	}
+	return s.blueprint(ctx, p.ID)
+}
+
+// Owns returns ErrNotFound unless the build is the caller's.
+func (s *Store) Owns(ctx context.Context, owner Owner, id string) error {
+	var one int
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM plans WHERE id = ? AND owner = ?`, PlanID(id), owner[:]).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
+}
+
+// SaveBlueprint puts the file of a ship into its build, in place of the last one. It asks
+// grow first if that takes more room.
+func (s *Store) SaveBlueprint(ctx context.Context, owner Owner, id string, file []byte, grow func(bytes int) error) (*Plan, error) {
+	p, err := s.plan(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if p.owner != owner {
+		return nil, ErrNotFound
+	}
+	if more := len(file) - p.Blueprint; more > 0 {
+		if err := grow(more); err != nil {
+			return nil, err
+		}
+		if err := s.reserve(ctx, more); err != nil {
+			return nil, err
+		}
+	}
+	// The time of the last change is that of the blocks. Browsers compare it with their copies.
+	err = affected(s.db.ExecContext(ctx, `UPDATE plans SET blueprint = ?, opened_at = UTC_TIMESTAMP(3) WHERE id = ? AND owner = ?`, file, p.ID, owner[:]))
+	if err != nil {
+		return nil, err
+	}
+	p.Blueprint = len(file)
+	return p, nil
 }
 
 func affected(res sql.Result, err error) error {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
   import { api } from '../api.ts'
   import { assigned } from '../calc.ts'
   import { num } from '../format.ts'
@@ -8,17 +9,20 @@
   import BlueprintPicker from './BlueprintPicker.svelte'
   import Dialog from './Dialog.svelte'
 
-  let { onclose, onimport, action }: { onclose: () => void; onimport: (name: string, blocks: PlanBlock[]) => void; action: string } = $props()
+  /** onimport gets the file if it is to be saved with the build. `into` is what the build has so far. */
+  let { onclose, onimport, action, into }: { onclose: () => void; onimport: (name: string, blocks: PlanBlock[], file?: File) => void; action: string; into?: { blocks: boolean; ship: boolean } } = $props()
 
   let busy = $state(false)
-  let result = $state.raw<{ name: string; blocks: PlanBlock[]; unmatched: BlueprintResult['blocks']; unknown: number; total: number }>()
+  // In a build with other blocks, the ship is only a part of it.
+  let keep = $state(untrack(() => !into?.blocks && !into?.ship))
+  let result = $state.raw<{ file: File; name: string; blocks: PlanBlock[]; unmatched: BlueprintResult['blocks']; unknown: number; total: number }>()
 
   async function read(file: File, name?: string) {
     busy = true
     const r = await attempt(() => api.readBlueprint(file))
     busy = false
     if (!r) return
-    result = { name: name ?? r.name, ...planBlocks(r.blocks, app.entries), unknown: r.unknown, total: r.total }
+    result = { file, name: name ?? r.name, ...planBlocks(r.blocks, app.entries), unknown: r.unknown, total: r.total }
   }
   const loose = $derived(result?.blocks.reduce((n, b) => n + (b.dirs ? b.count - assigned(b) : 0), 0) ?? 0)
   const thrusters = $derived(result?.blocks.reduce((n, b) => n + (b.dirs ? b.count : 0), 0) ?? 0)
@@ -41,8 +45,9 @@
       {:else if thrusters}
         <p class="soft small">All {num(thrusters)} thrusters come in with their direction, as seen from the cockpit.</p>
       {/if}
+      <label class="check"><input type="checkbox" bind:checked={keep} />Save the blueprint with the build, to open it in the 3D view{into?.ship ? '. It replaces the ship that is there' : ''}</label>
       <div class="row">
-        <button type="button" class="primary" disabled={!result.blocks.length} onclick={() => onimport(result!.name, result!.blocks)}>{action}</button>
+        <button type="button" class="primary" disabled={!result.blocks.length} onclick={() => onimport(result!.name, result!.blocks, keep ? result!.file : undefined)}>{action}</button>
         <button type="button" onclick={() => (result = undefined)}>Choose another</button>
       </div>
     {:else}

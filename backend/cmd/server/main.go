@@ -16,10 +16,16 @@ import (
 
 	"se2planner/internal/api"
 	"se2planner/internal/store"
+	"se2planner/internal/unpack"
 	"se2planner/internal/wiki"
 )
 
 func main() {
+	// The server starts itself again for every blueprint, see package unpack.
+	if len(os.Args) == 2 && os.Args[1] == unpack.Arg {
+		unpack.Main()
+		return
+	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	if err := run(log); err != nil {
 		log.Error("server stopped", "error", err)
@@ -67,7 +73,7 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	auth, err := api.NewAuth(os.Getenv("OIDC_ISSUER"), os.Getenv("OIDC_CLIENT_ID"), os.Getenv("OIDC_CLIENT_SECRET"),
-		os.Getenv("PUBLIC_URL"), os.Getenv("OIDC_ADMIN_GROUP"))
+		os.Getenv("PUBLIC_URL"))
 	if err != nil {
 		return err
 	}

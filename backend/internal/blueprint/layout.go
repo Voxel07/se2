@@ -47,8 +47,6 @@ type shape struct {
 	pcu   int
 }
 
-func cube(min, max int) (Cell, Cell) { return Cell{min, min, min}, Cell{max, max, max} }
-
 // Sizes are those of the models in the game's files (Models/*/*.vrm), ports are
 // the "Conveyor" dummies in each block's *_BlockModelDefinition.def. Armor has no
 // model; its size and slopes are from *.armblock. Every block of a player's ship

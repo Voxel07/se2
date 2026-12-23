@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"path"
 	"strings"
 	"time"
 	"unicode"
@@ -30,6 +31,25 @@ func gridFile(r io.ReaderAt, size int64) ([]byte, error) {
 		return nil, errTooLarge
 	}
 	return b, err
+}
+
+// Info returns the .container-info in a zip archive, or nil.
+func Info(r io.ReaderAt, size int64) []byte {
+	zr, err := zip.NewReader(r, size)
+	if err != nil {
+		return nil
+	}
+	for _, f := range zr.File {
+		if path.Base(f.Name) != ".container-info" || f.UncompressedSize64 > 64<<10 {
+			continue
+		}
+		if src, err := f.Open(); err == nil {
+			defer src.Close()
+			b, _ := io.ReadAll(io.LimitReader(src, 64<<10))
+			return b
+		}
+	}
+	return nil
 }
 
 // version is what the game writes about itself into .container-info.

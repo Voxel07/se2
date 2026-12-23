@@ -11,7 +11,12 @@
   let { data = $bindable(), readonly = false }: { data: PlanData; readonly?: boolean } = $props()
 
   const tabs = ['Build', 'Parts', 'Thrust', 'Energy'] as const
-  let tab = $state<(typeof tabs)[number]>('Build')
+  // In the address, so that it is still open after loading the page again.
+  let tab = $state(tabs.find((t) => `#${t.toLowerCase()}` === location.hash) ?? 'Build')
+  function show(t: (typeof tabs)[number]) {
+    tab = t
+    history.replaceState(null, '', t === 'Build' ? location.pathname : `#${t.toLowerCase()}`)
+  }
 
   const found = $derived(resolve(data, catalog()))
   const lines = $derived(found.lines)
@@ -24,6 +29,7 @@
   const est = $derived(estimate(loaded, catalog(), data.settings))
 
   const unweighed = $derived(weightless(lines))
+  const guessed = $derived(lines.filter((l) => l.guessed).map((l) => l.entry))
   /** `why` explains a coloured value on hover; the full text is on the tabs. */
   interface Cell { name: string; value: string; tone?: string; why?: string }
   const weights = $derived.by((): Cell[] => {
@@ -63,7 +69,7 @@
   function move(e: KeyboardEvent) {
     const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0
     if (!step) return
-    tab = tabs[(tabs.indexOf(tab) + step + tabs.length) % tabs.length]
+    show(tabs[(tabs.indexOf(tab) + step + tabs.length) % tabs.length])
     document.getElementById(`tab-${tab}`)?.focus()
   }
 </script>
@@ -76,7 +82,7 @@
   </dl>
   <div class="tabs" role="tablist" aria-label="Plan sections">
     {#each tabs as t (t)}
-      <button type="button" role="tab" id="tab-{t}" aria-selected={tab === t} aria-controls="tab-panel" tabindex={tab === t ? 0 : -1} onclick={() => (tab = t)} onkeydown={move}>{t}</button>
+      <button type="button" role="tab" id="tab-{t}" aria-selected={tab === t} aria-controls="tab-panel" tabindex={tab === t ? 0 : -1} onclick={() => show(t)} onkeydown={move}>{t}</button>
     {/each}
   </div>
 </div>
@@ -89,7 +95,7 @@
       {:else}No thruster pushes up. The empty ship needs {force(short)}.{/if}
       {#if loose}{num(loose)} thrusters have no direction yet; set them on the Build tab.{/if}
       {#if idle && tab !== 'Thrust'}{idle}{/if}</p>
-    {#if tab !== 'Thrust'}<button type="button" onclick={() => (tab = 'Thrust')}>Find thrusters</button>{/if}
+    {#if tab !== 'Thrust'}<button type="button" onclick={() => show('Thrust')}>Find thrusters</button>{/if}
   </div>
 {/if}
 {#if found.missing.length}
@@ -103,6 +109,9 @@
       {/each}
     </ul>
   </details>
+{/if}
+{#if guessed.length}
+  <p class="note small soft">The wiki has no weight for {guessed.map((e) => e.name).join(', ')}. The planner adds up {guessed.length > 1 ? 'their' : 'its'} parts instead, which is only an estimate. You can {app.me.admin ? 'enter' : 'suggest'} {guessed.length > 1 ? 'the weights' : 'the weight'} on the <a href="/data">Data page</a>.</p>
 {/if}
 {#if unweighed.length}
   <p class="note warn small">The wiki has no weight for {unweighed.map((e) => e.name).join(', ')}, so the real ship is heavier than shown.{' '}You can {app.me.admin ? 'enter' : 'suggest'} {unweighed.length > 1 ? 'the weights' : 'the weight'} on the <a href="/data">Data page</a>.</p>

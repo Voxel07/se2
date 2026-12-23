@@ -2,11 +2,9 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"image/png"
 	"io"
 	"log/slog"
 	"net/http"
@@ -25,17 +23,10 @@ import (
 )
 
 const (
-	cookieName   = "se2_session"
-	sessionDays  = 365
-	maxBody      = 256 << 10 // a build of every block there is takes about 60 KB
-	maxEntry     = 16 << 10  // the wiki's largest takes less than 1 KB
-	maxBlueprint = 64 << 20
-	// Unpacking a blueprint keeps a processor core busy. More wait their turn.
-	maxImports = 2
-	// Blueprints that arrive or wait take up to 64 MB of disk each.
-	maxUploads = 4
-	// Real blueprints take a second. A file made for it could take much longer.
-	importTime = 10 * time.Second
+	cookieName  = "se2_session"
+	sessionDays = 365
+	maxBody     = 256 << 10 // a build of every block there is takes about 60 KB
+	maxEntry    = 16 << 10  // the wiki's largest takes less than 1 KB
 	// What a row takes in the database besides its data, roughly.
 	rowSize = 500
 )
@@ -55,8 +46,8 @@ type Server struct {
 	// Background is the context for work that outlives a request.
 	Background context.Context
 
-	imports chan struct{} // holds one value for each blueprint being read
-	uploads chan struct{} // and one for each that arrives, waits or is read
+	arriving, unpacking, leaving *queue // see newQueues
+
 	catalog catalogCache
 }
 
@@ -74,7 +65,7 @@ func bad(msg string) error { return httpError{http.StatusBadRequest, msg} }
 type handler func(w http.ResponseWriter, r *http.Request) (any, error)
 
 func (s *Server) Handler() http.Handler {
-	s.imports, s.uploads = make(chan struct{}, maxImports), make(chan struct{}, maxUploads)
+	s.newQueues()
 	s.Traffic.cookie = cookieFor(cookieName, s.SecureCookie)
 	mux := http.NewServeMux()
 	route := func(pattern string, h handler) { mux.Handle(pattern, s.wrap(h)) }
@@ -96,6 +87,8 @@ func (s *Server) Handler() http.Handler {
 	route("PUT /api/plans/{id}", s.updatePlan)
 	route("DELETE /api/plans/{id}", s.deletePlan)
 	route("POST /api/plans/{id}/copy", s.copyPlan)
+	route("GET /api/plans/{id}/blueprint", s.getPlanBlueprint)
+	route("PUT /api/plans/{id}/blueprint", s.savePlanBlueprint)
 	route("POST /api/blueprints", s.readBlueprint)
 	route("GET /api/blueprints/blocks", func(http.ResponseWriter, *http.Request) (any, error) { return blueprint.Placeable(), nil })
 	route("POST /api/blueprints/edit", s.editBlueprint)
@@ -454,146 +447,13 @@ func (s *Server) deletePlan(w http.ResponseWriter, r *http.Request) (any, error)
 }
 
 func (s *Server) copyPlan(w http.ResponseWriter, r *http.Request) (any, error) {
+	// The ship is copied, too.
+	leave, err := s.leaving.enter(r.Context(), s.Traffic.address(r))
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
 	return s.Store.CopyPlan(r.Context(), s.owner(w, r), r.PathValue("id"), s.budget(r))
-}
-
-// --- blueprints ---
-
-// uploaded takes a form with files and waits until there is room to work on it. done
-// has to be called afterwards.
-func (s *Server) uploaded(w http.ResponseWriter, r *http.Request) (done func(), err error) {
-	var undo []func()
-	release := func() {
-		for _, f := range slices.Backward(undo) {
-			f()
-		}
-	}
-	defer func() {
-		if err != nil {
-			release()
-		}
-	}()
-	select {
-	case s.uploads <- struct{}{}:
-		undo = append(undo, func() { <-s.uploads })
-	default:
-		return nil, httpError{http.StatusServiceUnavailable, "too many blueprints are being read, try again in a moment"}
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxBlueprint)
-	// Larger files wait on disk.
-	if err := r.ParseMultipartForm(4 << 20); err != nil {
-		var tooBig *http.MaxBytesError
-		if errors.As(err, &tooBig) {
-			return nil, httpError{http.StatusRequestEntityTooLarge, "blueprints can be at most 64 MB"}
-		}
-		return nil, bad("no file was uploaded")
-	}
-	undo = append(undo, func() { r.MultipartForm.RemoveAll() })
-	select {
-	case s.imports <- struct{}{}:
-		undo = append(undo, func() { <-s.imports })
-	case <-r.Context().Done():
-		return nil, r.Context().Err()
-	}
-	return release, nil
-}
-
-func (s *Server) readBlueprint(w http.ResponseWriter, r *http.Request) (any, error) {
-	done, err := s.uploaded(w, r)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	f, head, err := r.FormFile("file")
-	if err != nil {
-		return nil, bad("no file was uploaded")
-	}
-	defer f.Close()
-	ctx, cancel := context.WithTimeout(r.Context(), importTime)
-	defer cancel()
-	var res any
-	if r.URL.Query().Has("blocks") { // every block with its place, for the 3D view
-		res, err = blueprint.ParseView(ctx, head.Filename, f, head.Size)
-	} else {
-		res, err = blueprint.Parse(ctx, head.Filename, f, head.Size)
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return nil, httpError{http.StatusUnprocessableEntity, "reading the blueprint took too long"}
-	}
-	if err != nil {
-		return nil, httpError{http.StatusUnprocessableEntity, err.Error()}
-	}
-	return res, nil
-}
-
-// editBlueprint makes a blueprint out of what was changed in the 3D view. The form has
-// "changes" as JSON, "file" with the blueprint that was opened unless the ship is new,
-// "info" with its .container-info and "icon" with a picture. Nothing is kept.
-func (s *Server) editBlueprint(w http.ResponseWriter, r *http.Request) (any, error) {
-	done, err := s.uploaded(w, r)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	part := func(name string, most int64) ([]byte, error) {
-		f, head, err := r.FormFile(name)
-		if err != nil {
-			return nil, nil
-		}
-		defer f.Close()
-		if head.Size > most {
-			return nil, bad("the " + name + " is too large")
-		}
-		return io.ReadAll(f)
-	}
-	var e struct {
-		blueprint.Changes
-		PCU int `json:"pcu"`
-	}
-	text, err := part("changes", maxBlueprint)
-	if err != nil {
-		return nil, err
-	}
-	if json.Unmarshal(text, &e) != nil {
-		return nil, bad("the changes could not be read")
-	}
-	e.Name = strings.TrimSpace(e.Name)
-	if e.Name == "" || utf8.RuneCountInString(e.Name) > 100 || e.PCU < 0 {
-		return nil, bad("the ship needs a name of at most 100 letters")
-	}
-	info, err := part("info", 64<<10)
-	if err != nil {
-		return nil, err
-	}
-	icon, err := part("icon", 512<<10)
-	if err != nil {
-		return nil, err
-	}
-	if icon != nil {
-		// The game shows pictures of this size.
-		if c, err := png.DecodeConfig(bytes.NewReader(icon)); err != nil || c.Width != 200 || c.Height != 200 {
-			return nil, bad("the icon has to be a PNG picture of 200 x 200 pixels")
-		}
-	}
-	var out *blueprint.Files
-	if f, head, ferr := r.FormFile("file"); ferr == nil {
-		defer f.Close()
-		out, err = blueprint.Save(f, head.Size, &e.Changes)
-	} else {
-		out, err = blueprint.Save(nil, 0, &e.Changes)
-	}
-	if err != nil {
-		return nil, httpError{http.StatusUnprocessableEntity, err.Error()}
-	}
-	var z bytes.Buffer
-	if err := out.Pack(&z, e.Name, e.PCU, icon, info, time.Now()); err != nil {
-		return nil, err
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/zip")
-		w.Header().Set("Cache-Control", "no-store")
-		w.Write(z.Bytes())
-	}), nil
 }
 
 // static serves the built frontend. Unknown paths get index.html, because the
@@ -605,6 +465,12 @@ func (s *Server) static(w http.ResponseWriter, r *http.Request) {
 	}
 	name := filepath.Join(s.StaticDir, filepath.FromSlash(path.Clean("/"+r.URL.Path)))
 	if st, err := os.Stat(name); err != nil || st.IsDir() {
+		// A page that was open during an update asks for scripts that are gone. The page itself
+		// would be no help.
+		if strings.HasPrefix(r.URL.Path, "/assets/") {
+			http.NotFound(w, r)
+			return
+		}
 		w.Header().Set("Cache-Control", "no-cache")
 		http.ServeFile(w, r, filepath.Join(s.StaticDir, "index.html"))
 		return

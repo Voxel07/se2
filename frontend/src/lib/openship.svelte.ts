@@ -4,7 +4,7 @@ import type { Ship } from './edit.ts'
 import { local } from './local.ts'
 import { countBlocks, keepDirections, planBlocks, signature } from './shipstats.ts'
 import { app, notify } from './state.svelte.ts'
-import type { PlanData } from './types.ts'
+import type { Plan, PlanData } from './types.ts'
 
 const PREFIX = 'se2planner.ship.'
 /** Which build belongs to a blueprint, and the blocks that the 3D view gave it. */
@@ -45,6 +45,8 @@ class OpenShip {
   editing = false
   /** The UUID of its build, once it has one. */
   build = $state<string>()
+  /** The UUID of the build that the ship on the screen was saved with or opened from. */
+  stored = $state<string>()
   sharing = $state(false)
   private key?: string
   /** For browsers without room for a copy of the build. */
@@ -53,31 +55,59 @@ class OpenShip {
   private soon?: ReturnType<typeof setTimeout>
   private later?: ReturnType<typeof setTimeout>
   private running?: Promise<void>
+  private asking?: Promise<string | undefined>
 
   open(ship: Ship, name: string, file?: File, info?: File) {
     void this.flush()
     this.ship = ship
     this.name = name
     this.file = file && { file, info }
-    this.build = undefined
+    this.build = this.stored = undefined
     this.editing = false
     // Many files without a name of their own are called the same.
     this.key = file && (name === 'Imported ship' ? `${name} ${digest(signature(this.blocks()))}` : name)
     // A new ship gets its build when someone asks for it, not for every first try.
     if (file) void this.share()
   }
+  /** Opens the ship that was saved with a build. */
+  openStored(ship: Ship, plan: Plan & { mine: boolean }, file: File) {
+    this.open(ship, plan.name)
+    this.file = { file }
+    this.stored = plan.id
+    const copy = local.get(plan.id), data = (copy?.unsaved && copy.data) || plan.data
+    // If its blocks were changed by hand, or it is someone else's, the ship gets a build of its
+    // own, but only once there is something to put there.
+    if (plan.mine && signature(data.blocks) === signature(this.blocks())) this.take(plan.id, data)
+  }
+  /** Saves the ship with its build. write makes the file. Returns the UUID of the build. */
+  async keep(write: () => Promise<File>): Promise<string | undefined> {
+    const { ship } = this
+    if (!ship) return
+    // This also finds out whether the build got other blocks by hand.
+    this.put()
+    const at = ship.last, id = this.build ?? (await this.share())
+    if (!id || this.ship !== ship) return
+    const file = await write()
+    await api.savePlanBlueprint(id, file)
+    if (this.ship !== ship) return
+    ship.markSaved(at)
+    return id
+  }
   close() {
     void this.flush()
-    this.ship = this.file = this.build = this.key = undefined
+    this.ship = this.file = this.build = this.stored = this.key = undefined
     this.editing = false
   }
 
   private blocks = () => planBlocks(countBlocks(this.ship!), app.entries).blocks
 
   /** Finds the build of the ship, or makes one. */
-  async share(): Promise<string | undefined> {
+  share(): Promise<string | undefined> {
+    return (this.asking ??= this.ask().finally(() => (this.asking = undefined)))
+  }
+  private async ask(): Promise<string | undefined> {
     const { ship, key } = this
-    if (!ship || this.sharing) return
+    if (!ship) return
     this.sharing = true
     try {
       const link = key ? links.get(key) : undefined, old = link && (await this.current(link.id))
@@ -100,7 +130,7 @@ class OpenShip {
     } finally {
       this.sharing = false
       // Another one was opened meanwhile.
-      if (this.ship !== ship && this.file && !this.build) void this.share()
+      if (this.ship !== ship && this.file && !this.stored && !this.build) setTimeout(() => void this.share())
     }
   }
   private take(id: string, data: PlanData) {

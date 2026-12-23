@@ -250,14 +250,22 @@ func unpackEntry(file []byte, row int) ([]byte, error) {
 	if checksum(file[from:to]) != binary.LittleEndian.Uint64(file[row+8:]) {
 		return nil, errors.New("the file is damaged")
 	}
-	b, err := io.ReadAll(io.LimitReader(brotli.NewReader(bytes.NewReader(file[from:to])), int64(want)+1))
+	b, r := make([]byte, want), brotli.NewReader(bytes.NewReader(file[from:to]))
+	_, err = io.ReadFull(r, b)
+	if err == io.EOF || err == io.ErrUnexpectedEOF {
+		return nil, errCutOff
+	}
+	if err == nil {
+		// There must be nothing after it.
+		_, err = io.ReadFull(r, make([]byte, 1))
+		if err == io.EOF {
+			return b, nil
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("could not decompress the grid data: %w", err)
 	}
-	if uint64(len(b)) != want {
-		return nil, errCutOff
-	}
-	return b, nil
+	return nil, errCutOff
 }
 
 // replaceEntry swaps the data of one table row and moves what comes after it.

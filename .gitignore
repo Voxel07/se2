@@ -7,3 +7,5 @@ bin/
 graphify-out/*
 # The game's 3D models belong to Keen Software House.
 /models/
+# Worktrees and settings of Claude Code on this computer.
+/.claude/

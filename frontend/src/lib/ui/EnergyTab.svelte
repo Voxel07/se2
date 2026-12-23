@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { FUEL, fuels, isGenerator, isRenewable, powerUsers, recharge, storageOptions, upgrades, type Estimate, type Fuel, type Line, type Mode, type PowerUser, type Resource, type Supply, type Usage } from '../calc.ts'
+  import { FUEL, fuels, isGenerator, isRenewable, powerUsers, recharge, storageOptions, takeBack, upgrades, type Estimate, type Fuel, type Line, type Mode, type PowerUser, type Resource, type Supply, type Usage } from '../calc.ts'
   import { amount, duration, mass, num, pct, rate } from '../format.ts'
   import { catalog, notify } from '../state.svelte.ts'
   import type { Entry, PlanBlock, PlanData } from '../types.ts'
@@ -64,11 +64,15 @@
   const SHOWN = 6
 
   const better = $derived(upgrades('storage', est.lines, catalog(), s))
-  let before = $state.raw<PlanBlock[]>()
+  let swapped = $state.raw<{ before: PlanBlock[]; after: PlanBlock[] }>()
   function change(next: PlanBlock[], text: string) {
-    before = $state.snapshot(data.blocks) as PlanBlock[]
+    swapped = { before: $state.snapshot(data.blocks), after: $state.snapshot(next) }
     data.blocks = next
     notify(text)
+  }
+  function undo() {
+    data.blocks = takeBack($state.snapshot(data.blocks), swapped!.before, swapped!.after)
+    swapped = undefined
   }
 
   const charge = $derived(recharge(est.lines, electric))
@@ -293,8 +297,8 @@
       </div>
     </div>
 
-    {#if before && !readonly}
-      <p class="note row spread"><span>The build was changed.</span><button type="button" onclick={() => { data.blocks = before!; before = undefined }}>Undo</button></p>
+    {#if swapped && !readonly}
+      <p class="note row spread"><span>The build was changed.</span><button type="button" onclick={undo}>Undo</button></p>
     {/if}
     <Upgrades title="Better battery and tank sizes" {data} list={better} {readonly} onapply={change} />
 

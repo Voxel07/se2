@@ -28,3 +28,11 @@ func TestPowerTheWikiDoesNotKnowIsFilledIn(t *testing.T) {
 		}
 	}
 }
+
+func TestCategoriesHaveOneSpelling(t *testing.T) {
+	e := []Entry{{Category: "Interior Pillars"}, {Category: "Interior Pillar"}, {Category: "Light"}}
+	TidyCategories(e)
+	if e[0].Category != "Interior Pillar" || e[1].Category != "Interior Pillar" || e[2].Category != "Light" {
+		t.Fatal(e)
+	}
+}

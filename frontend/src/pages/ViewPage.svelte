@@ -1,20 +1,25 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte'
-  import { api } from '../lib/api.ts'
+  import { api, ApiError } from '../lib/api.ts'
   import { type Cut, Ship } from '../lib/edit.ts'
   import { Editor } from '../lib/editor.svelte.ts'
-  import { num } from '../lib/format.ts'
+  import { ago, num } from '../lib/format.ts'
   import { open } from '../lib/openship.svelte.ts'
   import { ownModels } from '../lib/ownmodels.ts'
   import { pcuOf } from '../lib/pcu.ts'
   import { addresses, farAway, type ModelFiles, OWN, qualities, storedQuality, storeQuality } from '../lib/quality.ts'
   import type { Ship3D, Spot } from '../lib/ship3d.ts'
-  import { app, attempt, go, leaving, notify } from '../lib/state.svelte.ts'
+  import { app, attempt, go, leaving, notify, rename } from '../lib/state.svelte.ts'
+  import type { PlanSummary } from '../lib/types.ts'
   import BlueprintPicker from '../lib/ui/BlueprintPicker.svelte'
   import EditPanel from '../lib/ui/EditPanel.svelte'
+  import IconButton from '../lib/ui/IconButton.svelte'
   import SaveShip from '../lib/ui/SaveShip.svelte'
   import SectionBar from '../lib/ui/SectionBar.svelte'
   import ViewCube from '../lib/ui/ViewCube.svelte'
+
+  /** The UUID of a build whose ship is to be shown. */
+  let { id }: { id?: string } = $props()
 
   const ship = $derived(open.ship)
   const name = $derived(open.name)
@@ -23,7 +28,9 @@
   let editor = $state.raw<Editor>()
   let section = $state.raw<SectionBar>()
   let cut = $state.raw<Cut>()
+  let downloading = $state(false)
   let saving = $state(false)
+  let saves = $state(0)
   let failed = $state(false)
   let picked = $state.raw<{ name: string; count: number }>()
   let models = $state({ done: 0, of: 0 })
@@ -32,9 +39,16 @@
   let full = $state(false)
   let fps = $state(0)
 
+  /** This browser's builds that have a ship, for the page without one. */
+  let stored = $state.raw<PlanSummary[]>([])
+  $effect(() => {
+    if (!ship && !id) api.plans().then((list) => (stored = list.filter((p) => p.blueprint)), () => {})
+  })
+
   const count = $derived(editor?.count ?? ship?.count ?? 0)
   const tally = $derived(editor?.tally ?? ship?.tally() ?? new Map<string, number>())
   const unknown = $derived(tally.get('') ?? 0)
+  const saved = $derived(saves >= 0 && !!open.stored && !(editor ?? ship)?.unsaved)
   const pcu = $derived(pcuOf(tally, app.entries))
 
   async function read(file: File, title?: string, info?: File) {
@@ -48,10 +62,53 @@
     leaving.save = open.flush()
     fill(false)
   })
+  const leave = () => !open.ship?.unsaved || confirm('Your changes to this ship are not saved yet. Leave them?')
   function close() {
-    if (ship?.unsaved && !confirm('Your changes to this ship are not downloaded yet. Leave them?')) return
+    if (!leave()) return
+    go('/view')
     open.close()
     fill(false)
+  }
+  const here = () => rename(open.stored ? `/view/${open.stored}` : '/view')
+
+  /** Opens the ship that was saved with a build. */
+  async function fetchShip(from: string) {
+    if (!leave()) return here()
+    busy = true
+    try {
+      const plan = await api.plan(from)
+      if (!plan.blueprint) throw new Error('No ship was saved with this build.')
+      const file = await api.planBlueprint(plan.id), view = await api.viewBlueprint(file)
+      if (id !== from) return
+      open.openStored(new Ship(view), plan, file)
+      here()
+    } catch (e) {
+      if (id !== from) return
+      notify(e instanceof ApiError && e.status === 404 ? 'The server does not have this build.' : (e as Error).message, true)
+      here()
+    } finally {
+      busy = false
+    }
+  }
+  $effect(() => {
+    if (id && id !== open.stored) untrack(() => void fetchShip(id!))
+  })
+
+  /** Puts the ship into its build on the server. */
+  async function save() {
+    if (saving || !ship || !scene || !count) return
+    saving = true
+    const mine = ship, picture = scene.picture(), title = [...(name.trim() || 'Ship')].slice(0, 100).join('')
+    const kept = await attempt(() => open.keep(async () => {
+      // Files that the editor cannot change are kept as they are.
+      if (mine.opened && !mine.main) return open.file!.file
+      return new File([await api.editBlueprint({ ...mine.changes(), name: title, pcu: pcu.pcu }, await picture, open.file)], 'ship.zip')
+    }))
+    saving = false
+    if (!kept) return
+    open.stored = kept
+    here()
+    saves++
   }
   $effect(() => {
     if (editor && tally) untrack(() => open.changed())
@@ -124,7 +181,7 @@
       s?.dispose()
       mine.cut = undefined
       scene = editor = picked = cut = undefined
-      failed = saving = false
+      failed = downloading = false
       models = { done: 0, of: 0 }
       fps = 0
     }
@@ -132,16 +189,15 @@
 
   function key(e: KeyboardEvent) {
     const on = e.target as Element
-    if (!scene || saving) return
+    if (!scene || downloading) return
     if (editor && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
       e.preventDefault()
       return editor.leave()
     }
     if (on.closest('input:not([type=checkbox]), select, textarea')) return
     const onShip = on.tagName === 'CANVAS', ctrl = (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey
-    if (editor && ctrl && e.key.toLowerCase() === 's') {
-      if (editor.count) saving = true
-    } else if (!editor?.key(e, onShip) && !section?.key(e) && !((onShip || e.key === 'F6') && scene.key(e))) return
+    if (ctrl && e.key.toLowerCase() === 's') void save()
+    else if (!editor?.key(e, onShip) && !section?.key(e) && !((onShip || e.key === 'F6') && scene.key(e))) return
     e.preventDefault()
   }
 </script>
@@ -151,20 +207,33 @@
 <svelte:document onfullscreenchange={() => { if (!document.fullscreenElement) full = false }} />
 
 <div class={['stack', { full: full && ship }]}>
-  <div class="row spread">
-    <div class="row title">
-      <h1>{ship ? name : '3D view'}</h1>
+  <div class="stack bars">
+    <div class="row spread head">
+      <div class="row title">
+        <h1>{ship ? name : '3D view'}</h1>
+        {#if ship}
+          <p class="row small soft stats">
+            <span>{num(count)} {count === 1 ? 'block' : 'blocks'}</span>
+            {#if pcu.pcu}<span title={pcu.unknown ? `The PCU of ${num(pcu.unknown)} blocks are not known` : undefined}>{pcu.unknown ? 'at least ' : ''}{num(pcu.pcu)} PCU</span>{/if}
+            <!-- Not as an alert, which would lie over the buttons. -->
+            <span role="status">{saving ? 'Saving…' : saved ? 'Saved' : ''}</span>
+            {#if models.done < models.of}<span title="Loading models">Models {models.done} of {models.of}</span>
+            {:else if fps}<span aria-hidden="true">{num(Math.round(fps))} fps</span>{/if}
+          </p>
+        {/if}
+      </div>
       {#if ship}
-        <p class="row small soft stats">
-          <span>{num(count)} {count === 1 ? 'block' : 'blocks'}</span>
-          {#if pcu.pcu}<span title={pcu.unknown ? `The PCU of ${num(pcu.unknown)} blocks are not known` : undefined}>{pcu.unknown ? 'at least ' : ''}{num(pcu.pcu)} PCU</span>{/if}
-          {#if models.done < models.of}<span title="Loading models">Models {models.done} of {models.of}</span>
-          {:else if fps}<span aria-hidden="true">{num(Math.round(fps))} fps</span>{/if}
-        </p>
+        <div class="row tools">
+          <IconButton icon="open" label="Open another" onclick={close} />
+          <IconButton icon="save" label="Save" keys="Ctrl+S" more="Keeps the ship on the server with its build" class={editor ? 'primary' : ''} onclick={save} disabled={!scene || !count || saving} />
+          <!-- Takes the place of Edit. A double click there must not save the ship. -->
+          {#if editor}<IconButton icon="download" label="Download" more="A zip file for the game's folder" onclick={() => (downloading = true)} disabled={!editor.count} />{/if}
+          {#if !editor && ship.main}<IconButton icon="edit" label="Edit" class="primary" onclick={edit} disabled={!scene} />{/if}
+        </div>
       {/if}
     </div>
     {#if ship}
-      <div class="row">
+      <div class="row tools">
         {#if qualities(files).length}
           <label class="check">Models
             <select bind:value={quality} disabled={!scene} onchange={() => { storeQuality(quality); void load(scene!) }}>
@@ -172,22 +241,29 @@
             </select>
           </label>
         {/if}
+        <IconButton icon="sectionView" label="Section view" keys="C" onclick={() => section?.toggle()} disabled={!scene || (!count && !cut)} aria-pressed={!!cut} />
+        <IconButton icon="resetView" label="Reset view" keys="F6" onclick={() => scene?.reset()} disabled={!scene} />
+        <IconButton icon="stats" label="Stats" more="Weight, thrust, flight time and parts on the Builds page" onclick={stats} disabled={!count || open.sharing} />
         {#if editor}
-          <button type="button" title="Ctrl+Z" onclick={() => editor!.undo()} disabled={!editor.canUndo}>Undo</button>
-          <button type="button" title="Ctrl+Y" onclick={() => editor!.redo()} disabled={!editor.canRedo}>Redo</button>
+          <!-- Last, so that the others stay where they are. -->
+          <IconButton icon="undo" label="Undo" keys="Ctrl+Z" onclick={() => editor!.undo()} disabled={!editor.canUndo} />
+          <IconButton icon="redo" label="Redo" keys="Ctrl+Y" onclick={() => editor!.redo()} disabled={!editor.canRedo} />
         {/if}
-        <button type="button" title="C" onclick={() => section?.toggle()} disabled={!scene || (!count && !cut)} aria-pressed={!!cut}>Section</button>
-        <button type="button" onclick={() => scene?.reset()} disabled={!scene} title="F6">Reset view</button>
-        <button type="button" onclick={() => fill(!full)} aria-pressed={full}>Full screen</button>
-        <button type="button" onclick={stats} disabled={!count || open.sharing} title="Weight, thrust, flight time and parts on the Builds page">Stats</button>
-        <button type="button" onclick={close}>Open another</button>
-        {#if editor}<button type="button" class="primary" title="Ctrl+S" onclick={() => (saving = true)} disabled={!editor.count}>Download</button>
-        {:else if ship.main}<button type="button" class="primary" onclick={edit} disabled={!scene}>Edit</button>{/if}
       </div>
     {/if}
   </div>
 
-  {#if !ship}
+  {#if !ship && id}
+    <p class="soft" role="status">Opening the ship…</p>
+  {:else if !ship}
+    {#if stored.length}
+      <section class="panel stack">
+        <h2>Your saved ships</h2>
+        <ul class="ships">
+          {#each stored as p (p.id)}<li><a href="/view/{p.id}"><b>{p.name}</b> <span class="soft small">changed {ago(p.updatedAt)}</span></a></li>{/each}
+        </ul>
+      </section>
+    {/if}
     <div class="panel stack">
       <h2>Open a blueprint</h2>
       <BlueprintPicker {busy} onpick={read} />
@@ -210,6 +286,7 @@
               <SectionBar bind:this={section} bind:cut {scene} {editor} {count} />
               <ViewCube {scene} />
             {/if}
+            <div class="screen"><IconButton icon={full ? 'fullscreenExit' : 'fullscreen'} label={full ? 'Leave full screen' : 'Full screen'} onclick={() => fill(!full)} /></div>
             <p class="picked small" role="status">
               {#if editor?.status}<b>{editor.status}</b>
               {:else if picked}<b>{picked.name || 'Unknown block'}</b> <span class="soft">{num(picked.count)} in this ship</span>{/if}
@@ -229,9 +306,13 @@
   <div class={['frame', { touching: f.to.x < f.from.x }]} style:left="{Math.min(f.from.x, f.to.x)}px" style:top="{Math.min(f.from.y, f.to.y)}px"
     style:width="{Math.abs(f.to.x - f.from.x)}px" style:height="{Math.abs(f.to.y - f.from.y)}px"></div>
 {/if}
-{#if saving && editor && scene}<SaveShip {editor} {scene} opened={open.file} bind:name={open.name} onclose={() => (saving = false)} />{/if}
+{#if downloading && editor && scene}<SaveShip {editor} {scene} opened={open.file} bind:name={open.name} onclose={() => (downloading = false)} />{/if}
 
 <style>
+  .ships { max-height: 40vh; overflow-y: auto; }
+  .ships li + li { border-top: 1px solid var(--line); }
+  .ships a { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; color: var(--ink); text-decoration: none; }
+  .ships a:hover b { color: var(--accent); }
   .editing { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) minmax(280px, 340px); align-items: start; }
   .stage { position: relative; height: max(320px, calc(100dvh - 200px)); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--panel); }
   canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
@@ -249,16 +330,30 @@
   .full .editing > :global(section) { overflow-y: auto; }
   .frame { position: fixed; z-index: 11; pointer-events: none; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
   .frame.touching { border-style: dashed; }
+  .screen { position: absolute; right: 10px; top: 10px; }
   .cover { position: absolute; inset: 0; display: grid; place-items: center; margin: auto; pointer-events: none; }
   .picked { position: absolute; left: 10px; bottom: 10px; max-width: calc(100% - 20px); padding: 6px 12px; border-radius: 8px; background: var(--raised); border: 1px solid var(--line); pointer-events: none; }
-  /* Its size does not follow the numbers. Otherwise the buttons wrap when they grow, and the view jumps while building. */
-  .title { flex: 1 1 560px; min-width: 0; flex-wrap: nowrap; gap: 16px; }
+  .bars { gap: 10px; }
+  .full .bars { gap: 6px; }
+  .tools { gap: 6px; }
+  .tools .check { margin-right: 6px; }
+  .tools select { width: auto; }
+  /* The buttons stay at the height of the name, and the view does not jump when the numbers grow. */
+  .head { flex-wrap: nowrap; }
+  .head .tools { flex: none; flex-wrap: nowrap; }
+  .title { flex: 1 1 0; min-width: 0; flex-wrap: nowrap; gap: 16px; }
   .title h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .stats { flex: none; flex-wrap: nowrap; gap: 14px; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .stats span { flex: none; }
+  .stats span:empty { display: none; }
   @media (max-width: 720px) {
-    .title { flex-basis: 100%; flex-direction: column; align-items: stretch; gap: 2px; }
+    .title { flex-direction: column; align-items: stretch; gap: 2px; }
     .stats { overflow: hidden; gap: 6px; }
+  }
+  @media (max-width: 560px) {
+    /* Always two lines, so that the ship does not jump when "Saved" comes and goes. */
+    .stats { flex-wrap: wrap; align-content: start; gap: 0 6px; line-height: 1.4; min-height: 2.8em; }
+    .stats span[aria-hidden] { display: none; }
   }
   .picked:empty, .picked:not(:has(b)) { display: none; }
   @media (max-width: 860px) {

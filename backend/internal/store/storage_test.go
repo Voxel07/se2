@@ -131,3 +131,34 @@ func TestUnopenedBuildsGoOnlyWhenTheStorageIsFull(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestBlueprintsCountAsStorage(t *testing.T) {
+	s, size := testStore(t)
+	owner := OwnerOf(NewID())
+	free := func(int) error { return nil }
+	id := s.mustCreate(t, owner)
+	before := size()
+	if _, err := s.SaveBlueprint(t.Context(), owner, id, make([]byte, 50_000), free); err != nil {
+		t.Fatal(err)
+	}
+	if got := size() - before; got != 50_000 {
+		t.Fatalf("a blueprint of 50,000 bytes counts as %d", got)
+	}
+	// A larger one only needs room for the difference.
+	s.MaxBytes = size() + 1000
+	if _, err := s.SaveBlueprint(t.Context(), owner, id, make([]byte, 50_900), free); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveBlueprint(t.Context(), owner, id, make([]byte, 60_000), free); !errors.Is(err, ErrFull) {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := s.CopyPlan(t.Context(), owner, id, free); !errors.Is(err, ErrFull) {
+		t.Fatalf("got %v", err)
+	}
+	if err := s.DeletePlan(t.Context(), owner, id); err != nil {
+		t.Fatal(err)
+	}
+	if got := size() - before; got != -int64(len(build)+rowSize) {
+		t.Fatalf("after deleting, %d bytes are left", got)
+	}
+}

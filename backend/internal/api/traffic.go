@@ -27,8 +27,9 @@ const (
 	// What one address may add to the database in a day. Builds take a few KB.
 	maxStoredPerDay = 20 << 20
 	maxAsksPerDay   = 30
-	// Most blueprints per address and minute, as a part of its requests.
-	uploadsPerMinute = 6
+	// Most blueprints per address and minute, as a part of its requests. Saving a ship in the
+	// editor takes one and a third, so this is 7 saves.
+	uploadsPerMinute = 10
 )
 
 // Traffic counts requests and sessions, and limits requests per address.
@@ -175,7 +176,7 @@ func (w *countingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter 
 func (t *Traffic) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start, cw := time.Now(), &countingWriter{ResponseWriter: w}
-		limited := isLimited(r.URL.Path) && !t.allow(t.address(r), start, t.cost(r.URL.Path))
+		limited := isLimited(r.URL.Path) && !t.allow(t.address(r), start, t.cost(r))
 		if limited {
 			cw.Header().Set("Content-Type", "application/json")
 			cw.Header().Set("Cache-Control", "no-store")
@@ -199,9 +200,14 @@ func isLimited(p string) bool {
 }
 
 // cost is how many requests one counts as. Blueprints are far more work than anything else.
-func (t *Traffic) cost(p string) float64 {
-	if p == "/api/blueprints" || p == "/api/blueprints/edit" {
-		return max(1, float64(t.perMinute)/uploadsPerMinute)
+func (t *Traffic) cost(r *http.Request) float64 {
+	upload := max(1, float64(t.perMinute)/uploadsPerMinute)
+	switch p := r.URL.Path; {
+	case p == "/api/blueprints" || p == "/api/blueprints/edit":
+		return upload
+	case strings.HasPrefix(p, "/api/plans/") && strings.HasSuffix(p, "/blueprint"):
+		// Comes with one of the others: a ship is written and then saved, or loaded and then read.
+		return max(1, upload/3)
 	}
 	return 1
 }

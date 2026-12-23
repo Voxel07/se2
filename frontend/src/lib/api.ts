@@ -35,7 +35,9 @@ export interface OpenedPlan extends Plan {
 }
 
 const id = encodeURIComponent
-function upload(file: File) {
+/** The server refuses larger files, but only after they were sent. */
+function upload(file: File, mostMB = 64) {
+  if (file.size > mostMB << 20) throw new ApiError(`This file is too large. The planner takes blueprints of up to ${mostMB} MB.`, 413)
   const form = new FormData()
   form.append('file', file, file.name)
   return form
@@ -71,9 +73,12 @@ export const api = {
   savePlan: (pid: string, name: string, data: PlanData) => call<Plan>('PUT', `/plans/${id(pid)}`, { name, data }),
   deletePlan: (pid: string) => call('DELETE', `/plans/${id(pid)}`),
   copyPlan: (pid: string) => call<Plan>('POST', `/plans/${id(pid)}/copy`),
-  readBlueprint: (file: File) => call<BlueprintResult>('POST', '/blueprints', upload(file)),
+  /** The ship that was saved with a build. */
+  planBlueprint: async (pid: string) => new File([await call<Blob>('GET', `/plans/${id(pid)}/blueprint`, undefined, true)], 'blueprint'),
+  savePlanBlueprint: async (pid: string, file: File) => call<Plan>('PUT', `/plans/${id(pid)}/blueprint`, upload(file, 8)),
+  readBlueprint: async (file: File) => call<BlueprintResult>('POST', '/blueprints', upload(file)),
   /** Every block of a blueprint with its place, for the 3D view. */
-  viewBlueprint: (file: File) => call<BlueprintView>('POST', '/blueprints?blocks', upload(file)),
+  viewBlueprint: async (file: File) => call<BlueprintView>('POST', '/blueprints?blocks', upload(file)),
   /** The blocks that the editor can add. */
   placeable: () => call<string[]>('GET', '/blueprints/blocks'),
   /** Writes a changed or new ship and answers with a zip archive for the game's folder. */

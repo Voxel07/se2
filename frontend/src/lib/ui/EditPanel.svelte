@@ -14,8 +14,8 @@
     ['S', 'Search a block, Enter takes the first'], ['Ctrl+K', 'Leave the search, so that keys work on the ship'], ['M', 'Select and move'], ['Shift+click', 'Select more'], ['Shift+drag, 1', 'Draw a window around blocks'], ['A', 'Paint'], ['Del', 'Remove'],
     ['Arrows', 'Move the block'], ['Page up, down', 'Move it up or down'],
     ['R, T, F', 'Turn, tilt, roll, with Shift the other way'], ['J', 'Turn it to connect conveyors, again for the next way'], ['Drag a corner', 'Turn the block'], ['Drag', 'Place a line of blocks'], ['Enter', 'Place'], ['Esc', 'Stop'],
-    ['Ctrl+C, X, V', 'Copy, cut, paste'], ['Ctrl+Z, Y', 'Undo, redo'], ['Ctrl+S', 'Download'],
-    ['C', 'Cut the ship open, or close it'], [', and .', 'Move the section'], ['Middle button', 'Move the view'], ['Shift+middle', 'Turn the view'], ['Drag beside the ship', 'Turn the view'], ['Two fingers', 'Move and zoom'], ['Wheel', 'Zoom'], ['Shift+arrows', 'Turn the view'], ['F6', 'See all'],
+    ['Ctrl+C, X, V', 'Copy, cut, paste'], ['Ctrl+Z, Y', 'Undo, redo'], ['Ctrl+S', 'Save'],
+    ['C', 'Section view: cut the ship open, or close it'], [', and .', 'Move the section'], ['Middle button', 'Move the view'], ['Shift+middle', 'Turn the view'], ['Drag beside the ship', 'Turn the view'], ['Two fingers', 'Move and zoom'], ['Wheel', 'Zoom'], ['Shift+arrows', 'Turn the view'], ['F6', 'See all'],
   ]
   const COMMON = ['#e6e9ea', '#8c9499', '#3a4247', '#14181a', '#c4342b', '#e07b1f', '#e3b719', '#3f8f46', '#1f7f95', '#2a4f9e']
 
@@ -118,11 +118,6 @@
   {:else if editor.tool === 'remove'}
     <p class="soft">Click blocks to remove them. Undo brings them back.</p>
   {:else}
-    {@render turning()}
-    <p class="small soft">Drag on the ship to place a line. Drag a corner of the last block to turn it.</p>
-    <label class="check small"><input type="checkbox" bind:checked={editor.guess} disabled={editor.fine} />Turn blocks by themselves to connect</label>
-    <label class="check small"><input type="checkbox" bind:checked={editor.fine} />Steps of 0.25 m, no snapping</label>
-    {@render painting()}
     <input type="search" placeholder="Search, for example slope 2.5" bind:value={query} bind:this={search} onkeydown={enter} title="S" aria-label="Search blocks" />
     {#if categories.length > 1}
       <select bind:value={category} aria-label="Category">
@@ -144,6 +139,11 @@
       {/each}
     </ul>
     {#if found.length > shown}<button type="button" onclick={() => (shown += 120)}>Show more of {num(found.length)}</button>{/if}
+    {@render turning()}
+    <p class="small soft">Drag on the ship to place a line. Drag a corner of the last block to turn it.</p>
+    <label class="check small"><input type="checkbox" bind:checked={editor.guess} disabled={editor.fine} />Turn blocks by themselves to connect</label>
+    <label class="check small"><input type="checkbox" bind:checked={editor.fine} />Steps of 0.25 m, no snapping</label>
+    {@render painting()}
   {/if}
 
   <details class="small">
@@ -163,7 +163,8 @@
   .swatch[aria-pressed='true'] { outline: 2px solid var(--accent); outline-offset: 2px; }
   .own { display: flex; align-items: center; gap: 6px; font-size: 0.875rem; color: var(--soft); }
   .own input { min-height: 30px; width: 40px; padding: 2px; }
-  .found { max-height: 44vh; overflow-y: auto; margin: 0 -8px; }
+  /* As much as leaves room for the rest of the panel, which comes after it. */
+  .found { max-height: max(180px, calc(100dvh - 640px)); overflow-y: auto; margin: 0 -8px; }
   .pick { width: 100%; justify-content: flex-start; text-align: left; padding: 4px 8px; font-weight: 450; }
   .pick:focus-visible { outline-offset: -2px; }
   .name { display: grid; line-height: 1.3; }

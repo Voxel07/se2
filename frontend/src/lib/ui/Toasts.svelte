@@ -6,7 +6,7 @@
   /** An alert that stays for as long as it is given. */
   let { lasting }: { lasting?: string } = $props()
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches
-  const list = $derived([...(lasting ? [{ id: 0, text: lasting, bad: true }] : []), ...app.toasts])
+  const list = $derived([...(lasting ? [{ id: 0, text: lasting, bad: true, undo: undefined }] : []), ...app.toasts])
 
   // A popover is drawn above an open dialog, if it is shown after it.
   let box: HTMLElement
@@ -24,6 +24,7 @@
         <circle cx="12" cy="12" r="9" />{#if t.bad}<path d="M12 7.5v5M12 16v.1" />{:else}<path d="m8 12.3 2.8 2.7L16 9.5" />{/if}
       </svg>
       <span>{t.text}</span>
+      {#if t.undo}<button type="button" class="plain undo" onclick={() => { t.undo!(); closeToast(t.id) }}>Undo</button>{/if}
       {#if t.id}<button type="button" class="plain" aria-label="Close message" onclick={() => closeToast(t.id)}>✕</button>{/if}
     </div>
   {/each}
@@ -45,6 +46,7 @@
   .toast.error { background: #d32f2f; }
   .toast svg { flex: none; }
   button { min-height: 32px; padding: 4px 8px; color: inherit; }
+  .undo { font-weight: 700; text-decoration: underline; }
   button:hover:not(:disabled) { border-color: transparent; background: #ffffff26; }
   button:focus-visible { outline-color: #fff; }
 </style>

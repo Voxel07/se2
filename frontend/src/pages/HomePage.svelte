@@ -12,6 +12,9 @@
   /** This browser's copies of the builds, by UUID. */
   let copies = $state.raw<Record<string, LocalBuild>>({})
   let opened = $state.raw<LocalBuild[]>([])
+  /** Builds of this browser that the server does not list. */
+  let lost = $state.raw<LocalBuild[]>([])
+  let failed = $state(false)
   let session = $state.raw<{ days: number; expiresAt: string; buildDays: number }>()
   let importing = $state(false)
   let removing = $state<string>()
@@ -19,11 +22,14 @@
 
   async function load() {
     await leaving.save
-    const p = (await attempt(api.plans)) ?? []
+    const p = await attempt(api.plans)
     const kept = local.list()
+    failed = !p
+    if (!p) return void (opened = kept.filter((b) => !b.mine))
     const ids = new Set(p.map((x) => x.id))
     copies = Object.fromEntries(kept.map((b) => [b.id, b]))
-    opened = kept.filter((b) => !ids.has(b.id))
+    opened = kept.filter((b) => !ids.has(b.id) && !b.mine)
+    lost = kept.filter((b) => !ids.has(b.id) && b.mine)
     plans = p
     await refresh(p)
   }
@@ -59,12 +65,17 @@
   load()
   api.session().then((s) => (session = s), () => {})
 
-  async function create(name: string, blocks: PlanBlock[] = []) {
+  async function create(name: string, blocks: PlanBlock[] = [], blueprint?: File) {
     const p = await attempt(() => api.createPlan(name, { ...emptyPlan(), blocks }))
+    if (p && blueprint) await attempt(() => api.savePlanBlueprint(p.id, blueprint))
     if (p) go(`/plan/${p.id}`)
   }
   async function duplicate(p: PlanSummary) {
-    const c = await attempt(async () => api.createPlan(`${p.name.slice(0, 180)} copy`, (await api.plan(p.id)).data))
+    const c = await attempt(async () => {
+      // The server copies the ship, too.
+      const c = await api.copyPlan(p.id)
+      return api.savePlan(c.id, `${p.name.slice(0, 180)} copy`, c.data)
+    })
     if (!c) return
     keep(c)
     plans = [c, ...(plans ?? [])]
@@ -79,8 +90,21 @@
     removing = undefined
   }
   function forget(b: LocalBuild) {
+    // The last copy there may be.
+    if (b.mine && removing !== b.id) return void (removing = b.id)
+    removing = undefined
     local.forget(b.id)
     opened = opened.filter((x) => x.id !== b.id)
+    lost = lost.filter((x) => x.id !== b.id)
+  }
+  async function restore(b: LocalBuild) {
+    const p = await attempt(() => api.createPlan(b.name, normalizePlan(b.data)))
+    if (!p) return
+    keep(p)
+    plans = [p, ...(plans ?? [])]
+    local.forget(b.id)
+    lost = lost.filter((x) => x.id !== b.id)
+    notify(`Restored: ${p.name}`)
   }
   function open(e: SubmitEvent) {
     e.preventDefault()
@@ -93,7 +117,8 @@
     const d = normalizePlan(data)
     const found = resolve(d, catalog())
     const w = weight([...found.lines, ...found.fuel], 100)
-    return `${num(d.blocks.reduce((n, b) => n + b.count, 0))} blocks, ${mass(w.empty)} empty, ${mass(w.full)} full`
+    const count = d.blocks.reduce((n, b) => n + b.count, 0)
+    return `${num(count)} ${count === 1 ? 'block' : 'blocks'}, ${mass(w.empty)} empty, ${mass(w.full)} full`
   }
 </script>
 
@@ -113,7 +138,9 @@
     </div>
   </div>
 
-  {#if !plans}
+  {#if failed}
+    <div class="panel empty"><p>Your builds could not be loaded.</p><button type="button" onclick={load}>Try again</button></div>
+  {:else if !plans}
     <p class="soft" role="status">Loading…</p>
   {:else if !plans.length}
     <div class="panel empty">
@@ -126,8 +153,24 @@
         <li class="row">
           {@render about(p.id, p.name, copies[p.id]?.data)}
           <span class="soft small when">changed {ago(p.updatedAt)}</span>
+          {#if p.blueprint}<a class="button" href="/view/{p.id}">3D view</a>{/if}
           <button type="button" onclick={() => duplicate(p)}>Duplicate</button>
           <button type="button" class="danger" onclick={() => remove(p)} onblur={() => (removing = undefined)}>{removing === p.id ? 'Really delete?' : 'Delete'}</button>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+
+  {#if lost.length}
+    <h2>Only in this browser</h2>
+    <p class="soft small">You made these here, but the server does not have them as yours. They were deleted, or this browser lost its cookie. Restore puts them back among your builds, without the ship of the 3D view.</p>
+    <ul class="panel list">
+      {#each lost as b (b.id)}
+        <li class="row">
+          {@render about(b.id, b.name, b.data)}
+          <span class="soft small when">changed {ago(b.updatedAt)}</span>
+          {#if b.data}<button type="button" onclick={() => restore(b)}>Restore</button>{/if}
+          <button type="button" class="danger" onclick={() => forget(b)} onblur={() => (removing = undefined)}>{removing === b.id ? 'Really delete?' : 'Delete'}</button>
         </li>
       {/each}
     </ul>
@@ -164,8 +207,8 @@
   li + li { border-top: 1px solid var(--line); }
   li { padding: 10px 0; }
   .about { flex-basis: 320px; display: grid; justify-items: start; }
-  a { display: grid; color: var(--ink); text-decoration: none; padding: 4px 0; }
-  a:hover b { color: var(--accent); }
+  .about a { display: grid; color: var(--ink); text-decoration: none; padding: 4px 0; }
+  .about a:hover b { color: var(--accent); }
   .id { padding: 0; min-height: 26px; font-weight: 400; overflow-wrap: anywhere; text-align: left; }
   .id:hover { color: var(--accent); }
   .hint { gap: 6px; }

@@ -52,6 +52,7 @@ jobs:
         env:
           TEST_DATABASE_DSN: se2:ci@tcp(127.0.0.1:3306)/se2planner_test
         run: |
+          test -z "$(gofmt -l . | tee /dev/stderr)"
           go vet ./...
           go test -p 1 ./...
       - name: Frontend

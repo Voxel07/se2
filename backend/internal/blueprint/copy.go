@@ -41,6 +41,9 @@ type copier struct {
 	extra func(c *copier, kept int) int
 	// replace returns what to write instead of a field, or nil.
 	replace func(c *copier, owner string, f field) []byte
+	// looks is for when only what the functions above see matters. Nothing is kept of the copy
+	// then, which would be as large as the ship.
+	looks bool
 	// tiles empties the hotbars.
 	tiles bool
 
@@ -60,7 +63,7 @@ func (c *copier) put(b ...byte) { c.out = append(c.out, b...) }
 
 // skip reads a value without writing it.
 func (c *copier) skip(typ, flags uint32) {
-	s := copier{scan: c.scan, src: c.src, dst: c.src, depth: c.depth, step: c.step}
+	s := copier{scan: c.scan, src: c.src, dst: c.src, depth: c.depth, step: c.step, looks: true}
 	s.value(typ, typ, flags, false)
 	c.i = s.i
 }
@@ -338,6 +341,9 @@ func (c *copier) list(s, d *schema, flags uint32) {
 			if c.placed != nil {
 				c.placed(c, i, c.out[start+blockAt:])
 			}
+		}
+		if c.looks {
+			c.out = c.out[:start]
 		}
 	}
 	if blocks && c.extra != nil {

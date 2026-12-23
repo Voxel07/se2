@@ -82,7 +82,9 @@ Every push to `main` builds the image `ghcr.io/voxel07/se2:latest`. If the packa
 
 ### Behind Cloudflare
 
-Set the DNS record to *Proxied* and SSL/TLS to **Full (strict)**, and leave caching at the defaults. Then:
+Set the DNS record to *Proxied* and SSL/TLS to **Full (strict)**. Leave caching at the defaults, except for one
+cache rule if you serve the game's 3D models: *URI Path starts with* `/models/`, *Eligible for cache*, and let it use the
+cache-control header of the origin. Cloudflare then delivers them, and not your server. Then:
 
 - **Nginx Proxy Manager:** forward to `http`, `se2planner`, port `8090`, with *Cache Assets* off.
   Put this into the *Advanced* settings:
@@ -115,8 +117,9 @@ changes that visitors suggest. It needs a login with Authentik:
 - **Blueprints** are in `%AppData%\SpaceEngineers2\AppData\Blueprints`. Ones from the Workshop are in
   `<Steam library>\steamapps\workshop\content\1133870`.
 - **3D view:** open a blueprint and press *Edit*, or start with *New ship*. *Keys* in the editor lists the shortcuts,
-  which are those of Autodesk Fusion. *Download* gives you a zip file to unpack into the Blueprints folder. Do that
-  before you close the tab, and give a changed ship a new name so that it does not replace the old one.
+  which are those of Autodesk Fusion. *Save* keeps the ship on the server with its build, to go on later; the
+  editor does not save by itself. *Download* gives you a zip file to unpack into the Blueprints folder. Give a changed
+  ship a new name so that it does not replace the old one.
 - **Stats of a ship:** a blueprint opened in the 3D view is also added to your builds and follows your changes.
   *Stats* shows its weight, thrust and flight time.
 - **What the editor cannot do:** change ships docked to the main one, or add rotors, pistons, hinges and wheel suspensions.
@@ -139,7 +142,7 @@ bun run dev
 ```
 
 [AGENTS.md](AGENTS.md) explains how the code is laid out, how to test it, the rules behind the numbers
-and why things are the way they are.
+and why things are the way they are. [CHANGELOG.md](CHANGELOG.md) lists what changed.
 
 ## Licence of the data
 

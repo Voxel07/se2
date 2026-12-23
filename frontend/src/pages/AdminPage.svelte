@@ -8,7 +8,6 @@
   let { tab }: { tab: string | undefined } = $props()
 
   const PROBLEMS: Record<string, string> = {
-    denied: 'This account is not allowed to use the admin page.',
     unavailable: 'The sign-in server does not answer. Try again later.',
     failed: 'Signing in did not work. Try again.',
   }

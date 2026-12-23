@@ -51,7 +51,6 @@ services:
       OIDC_ISSUER: ${OIDC_ISSUER:-}
       OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
       OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
-      OIDC_ADMIN_GROUP: ${OIDC_ADMIN_GROUP:-}
     ports:
       - "${APP_BIND:-127.0.0.1}:${APP_PORT:-8090}:8090"
     volumes:
@@ -62,6 +61,7 @@ services:
       - /tmp:size=300m # uploaded blueprints, at most four of 64 MB
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    # 512 MB of it are for reading and writing blueprints, up to 300 MB for /tmp.
     mem_limit: 1g
 
 volumes:

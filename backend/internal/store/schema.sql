@@ -72,7 +72,13 @@ ALTER TABLE plans DROP COLUMN IF EXISTS share_token;
 -- For the storage limit. Builds from before opened_at count as opened when it is added.
 ALTER TABLE plans ADD COLUMN IF NOT EXISTS opened_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3);
 ALTER TABLE plans ADD COLUMN IF NOT EXISTS bytes INT UNSIGNED AS (OCTET_LENGTH(data)) PERSISTENT;
-ALTER TABLE plans ADD INDEX IF NOT EXISTS opened (opened_at, bytes);
+
+-- The ship of a build as a file for the 3D view, if somebody saved it there. Mostly a
+-- zip archive as the game takes it. The index tells how much room everything takes.
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS blueprint MEDIUMBLOB NULL;
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS blueprint_bytes INT UNSIGNED AS (COALESCE(OCTET_LENGTH(blueprint), 0)) PERSISTENT;
+ALTER TABLE plans DROP INDEX IF EXISTS opened;
+ALTER TABLE plans ADD INDEX IF NOT EXISTS room (opened_at, bytes, blueprint_bytes);
 
 -- What visitors would like to change in the catalog. An empty slug asks for a new entry.
 CREATE TABLE IF NOT EXISTS change_requests (

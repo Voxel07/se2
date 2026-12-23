@@ -109,7 +109,7 @@ func wholeView(name string, file []byte) (_ *View, err error) {
 		blocks []thing
 		paint  = map[int]Color{}
 	)
-	c := &copier{scan: scan{b: data}, src: t, dst: t}
+	c := &copier{scan: scan{b: data}, src: t, dst: t, looks: true}
 	c.object = func(id uint32, def guid) uint32 {
 		if c.depth == 1 {
 			blocks = append(blocks, thing{def, 1, c.grid, c.i})

@@ -6,3 +6,4 @@ bin
 *.log
 graphify-out
 /models
+/.claude

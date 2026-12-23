@@ -21,7 +21,7 @@ export const app = $state({
   /** Buttons the open page puts at the right edge of the header. */
   actions: undefined as Snippet | undefined,
   /** Alerts at the top right, oldest first. */
-  toasts: [] as { id: number; text: string; bad: boolean }[],
+  toasts: [] as { id: number; text: string; bad: boolean; undo?: () => void }[],
   me: { login: false, admin: '', saveSeconds: 10 } as Me,
 })
 
@@ -35,6 +35,11 @@ export function go(path: string) {
   if (path !== location.pathname) history.pushState(null, '', path)
   app.path = path
   scrollTo(0, 0)
+}
+/** Changes the address of the page that is open, without a step to go back to. */
+export function rename(path: string) {
+  history.replaceState(null, '', path)
+  app.path = path
 }
 addEventListener('popstate', () => (app.path = location.pathname))
 
@@ -85,11 +90,13 @@ export async function copyText(text: string, done: string) {
 }
 
 let lastToast = 0
-export function notify(text: string, bad = false) {
+/** With undo, the alert has a button for it and stays longer. Close it when undo no longer works. */
+export function notify(text: string, bad = false, undo?: () => void): number {
   const id = ++lastToast
   // The same message again replaces the old one. More than four are too many to read.
-  app.toasts = [...app.toasts.filter((t) => t.text !== text), { id, text, bad }].slice(-4)
-  setTimeout(() => closeToast(id), bad ? 8000 : 3500)
+  app.toasts = [...app.toasts.filter((t) => t.text !== text), { id, text, bad, undo }].slice(-4)
+  setTimeout(() => closeToast(id), undo ? 12_000 : bad ? 8000 : 3500)
+  return id
 }
 export function closeToast(id: number) {
   app.toasts = app.toasts.filter((t) => t.id !== id)

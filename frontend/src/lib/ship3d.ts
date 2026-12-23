@@ -1,7 +1,7 @@
 // The 3D picture of a ship. Only this file, armor.ts, cutaway.ts, inview.ts, recipes.ts and steering.ts use
 // three.js. They are loaded when somebody opens a ship, so that the other pages stay small.
 import {
-  Box3, BoxGeometry, BufferAttribute, BufferGeometry, Color, DataTexture, DirectionalLight, GridHelper, Group, HemisphereLight,
+  Box3, BoxGeometry, BufferAttribute, BufferGeometry, Color, DataTexture, DirectionalLight, DoubleSide, GridHelper, Group, HemisphereLight,
   InstancedBufferAttribute, InstancedMesh, LineBasicMaterial, LineSegments, EdgesGeometry, LinearFilter,
   LinearMipmapLinearFilter, type Material, Matrix4, Mesh, MOUSE, MeshStandardMaterial, PerspectiveCamera, Points, PointsMaterial, Quaternion, Raycaster,
   Scene, Spherical, SRGBColorSpace, Vector2, Vector3, WebGLRenderer,
@@ -97,7 +97,7 @@ export function simpleShape(name: string): { geometry: BufferGeometry; box: bool
 }
 
 /** Of our own models. The same as in genmodels, whose colours are linear, too. */
-const LOOKS: Record<Look, { color: [number, number, number]; metalness: number; roughness: number; glows?: boolean }> = {
+const LOOKS: Record<Look, { color: [number, number, number]; metalness: number; roughness: number; glows?: boolean; opacity?: number }> = {
   paint: { color: [1, 1, 1], metalness: 0.2, roughness: 0.6 },
   dark: { color: [0.085, 0.095, 0.105], metalness: 0.3, roughness: 0.6 },
   metal: { color: [0.42, 0.44, 0.46], metalness: 0.5, roughness: 0.45 },
@@ -105,6 +105,8 @@ const LOOKS: Record<Look, { color: [number, number, number]; metalness: number; 
   copper: { color: [0.6, 0.27, 0.14], metalness: 0.5, roughness: 0.45 },
   yellow: { color: [0.75, 0.42, 0.03], metalness: 0.1, roughness: 0.6 },
   light: { color: [0.35, 0.85, 1], metalness: 0, roughness: 1, glows: true },
+  glass: { color: [0.25, 0.5, 0.6], metalness: 0, roughness: 0.1, opacity: 0.35 },
+  white: { color: [0.75, 0.75, 0.72], metalness: 0, roughness: 0.7 },
 }
 
 /** Models made by genmodels and by hand call the painted material one of these. */
@@ -571,7 +573,8 @@ export class Ship3D {
         if (!pieces) return
         parts = Promise.resolve(pieces.map(({ look, geometry }) => {
           const { color, glows, ...rest } = LOOKS[look]
-          const material = new MeshStandardMaterial(rest)
+          // The section leaves out glass, because it is drawn from both sides.
+          const material = new MeshStandardMaterial(rest.opacity ? { ...rest, transparent: true, depthWrite: false, side: DoubleSide } : rest)
           material.color.setRGB(...color)
           if (glows) material.emissive.setRGB(...color)
           return { geometry, material, paint: look === 'paint' }

@@ -84,7 +84,8 @@
 </div>
 
 <style>
-  .viewcube { position: absolute; right: 6px; top: 6px; width: 120px; height: 120px; touch-action: none; user-select: none; pointer-events: none; }
+  /* Beside the button for the full screen, or under it where there is little room. */
+  .viewcube { position: absolute; right: 56px; top: 6px; width: 120px; height: 120px; touch-action: none; user-select: none; pointer-events: none; }
   svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
   .over { position: absolute; inset: 0; pointer-events: none; }
   .cube { position: absolute; left: 50%; top: 50%; width: 0; height: 0; transform-style: preserve-3d; }
@@ -101,5 +102,5 @@
   .axis0 { color: var(--bad); }
   .axis1 { color: var(--good); }
   .axis2 { color: light-dark(#2a5fd0, #7fb0ff); }
-  @media (max-width: 560px) { .viewcube { right: 2px; top: 2px; scale: 0.7; transform-origin: top right; } }
+  @media (max-width: 560px) { .viewcube { right: 2px; top: 54px; scale: 0.7; transform-origin: top right; } }
 </style>

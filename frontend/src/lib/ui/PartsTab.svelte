@@ -1,7 +1,8 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte'
   import { byProducer, firstParts, parts, rawMaterials, type FirstPick, type Line } from '../calc.ts'
   import { mass, num, pct } from '../format.ts'
-  import { app, attempt, catalog, saveFirst } from '../state.svelte.ts'
+  import { app, attempt, catalog, closeToast, notify, saveFirst } from '../state.svelte.ts'
   import type { Entry, PlanData } from '../types.ts'
   import EntryEditor from './EntryEditor.svelte'
   import Icon from './Icon.svelte'
@@ -27,6 +28,18 @@
   const enter = (f: FirstPick, item: string, count: number) => attempt(() => saveFirst(f.entry.slug, { item, count: Math.max(1, count) }))
 
   const set = (slug: string, n: number) => (data.have = { ...data.have, [slug]: n })
+  /** Changes the whole list. Undo leaves alone what was entered since. */
+  function setAll(after: Record<string, number>, text: string) {
+    const before = $state.snapshot(data.have)
+    data.have = after
+    const undo = () => {
+      const now = $state.snapshot(data.have), slugs = new Set([...Object.keys(before), ...Object.keys(now)])
+      data.have = Object.fromEntries([...slugs].map((s) => [s, (now[s] ?? 0) === (after[s] ?? 0) ? (before[s] ?? 0) : now[s]]))
+    }
+    alerts.push(notify(text, false, undo))
+  }
+  const alerts: number[] = []
+  onDestroy(() => alerts.forEach(closeToast))
 </script>
 
 {#if !list.length}
@@ -47,8 +60,8 @@
         </div>
         {#if !readonly}
           <div class="row">
-            <button type="button" onclick={() => (data.have = Object.fromEntries(list.map((p) => [p.slug, p.need])))}>Check all</button>
-            <button type="button" onclick={() => (data.have = {})}>Clear</button>
+            <button type="button" onclick={() => setAll(Object.fromEntries(list.map((p) => [p.slug, p.need])), 'All parts are checked.')}>Check all</button>
+            <button type="button" onclick={() => setAll({}, 'The checklist is empty.')}>Clear</button>
           </div>
         {/if}
       </div>

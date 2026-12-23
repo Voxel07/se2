@@ -35,8 +35,8 @@
   <nav aria-label="Main">
     <a class="brand" href="/"><img src="/favicon.svg" alt="" width="30" height="30" /><span>SE2 Planner</span></a>
     <a href="/" aria-current={!route.length ? 'page' : undefined}>Builds</a>
-    <a href="/data" aria-current={route[0] === 'data' ? 'page' : undefined}>Data</a>
     <a href="/view" aria-current={route[0] === 'view' ? 'page' : undefined}>3D view</a>
+    <a href="/data" aria-current={route[0] === 'data' ? 'page' : undefined}>Data</a>
     {#if app.me.admin}<a href="/admin" aria-current={route[0] === 'admin' ? 'page' : undefined}>Admin</a>{/if}
     {#if app.actions}<div class="actions">{@render app.actions()}</div>{/if}
   </nav>
@@ -51,7 +51,7 @@
   {:else if route[0] === 'view'}
     <!-- The other pages do not need the shapes of all blocks. -->
     {#await import('./pages/ViewPage.svelte')}<p class="soft" role="status">Loading…</p>
-    {:then { default: ViewPage }}<ViewPage />
+    {:then { default: ViewPage }}<ViewPage id={route[1]} />
     {:catch}<p class="warn">This page could not be loaded. Reload it to try again.</p>{/await}
   {:else if route[0] === 'admin'}<AdminPage tab={route[1]} />
   {:else if route[0] === 'plan' && route[1]}{#key route[1]}<PlanPage id={route[1]} />{/key}

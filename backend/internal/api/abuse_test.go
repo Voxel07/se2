@@ -180,16 +180,22 @@ func TestBrokenRequestsAreNotServerErrors(t *testing.T) {
 func TestUploadsAreLimited(t *testing.T) {
 	srv, _, s := serverWith(t)
 	c := session(t, srv)
-	for range maxUploads {
-		s.uploads <- struct{}{}
-	}
-	c.do("POST", "/api/blueprints", nil, 503)
-	for range maxUploads {
-		<-s.uploads
-	}
 	s.Traffic.perMinute = 300
 	for range uploadsPerMinute {
 		c.do("POST", "/api/blueprints", nil, 400)
 	}
 	c.do("POST", "/api/blueprints", nil, 429)
+}
+
+// Saving a ship with a build is work, too, even when the build is not there.
+func TestSavingShipsIsLimited(t *testing.T) {
+	srv, _, s := serverWith(t)
+	c := session(t, srv)
+	s.Traffic.perMinute = 300
+	n := 0
+	for ; n < 100 && c.rawStatus("PUT", "/api/plans/3f2b8c1e-5a7d-4e90-b1c2-8d6f0a9e7b34/blueprint", nil).code == 404; n++ {
+	}
+	if n < 3*uploadsPerMinute-1 || n > 3*uploadsPerMinute+2 {
+		t.Fatalf("%d requests got through", n)
+	}
 }

@@ -58,6 +58,18 @@ const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n
 export interface Line {
   block: PlanBlock
   entry: Entry
+  /** The wiki has no weight for it, and this one is worked out from its parts. */
+  guessed?: boolean
+}
+
+/**
+ * What all the parts of a block weigh together. That is not its real weight: of the 300
+ * blocks with a known one, half are within 7 %, but some small ones weigh far less. It is
+ * still closer than nothing.
+ */
+function weightOfParts(e: Entry, catalog: Catalog): number {
+  const weights = (e.data.components ?? []).map((c) => (catalog.get(c.item)?.data.mass ?? 0) * (c.critical + (c.optional ?? 0)))
+  return weights.every((w) => w > 0) ? weights.reduce((a, b) => a + b, 0) : 0
 }
 
 /** Also gives the fuel as lines, so that it can be counted like blocks. */
@@ -66,8 +78,12 @@ export function resolve(plan: PlanData, catalog: Catalog): { lines: Line[]; miss
   const missing: PlanBlock[] = []
   for (const block of plan.blocks) {
     const entry = catalog.get(block.slug)
-    if (entry) lines.push({ block, entry })
-    else missing.push(block)
+    if (!entry) {
+      missing.push(block)
+      continue
+    }
+    const mass = entry.data.mass > 0 ? 0 : weightOfParts(entry, catalog)
+    lines.push(mass ? { block, entry: { ...entry, data: { ...entry.data, mass } }, guessed: true } : { block, entry })
   }
   const fuel = fuels(lines, catalog).flatMap(({ entry }) => {
     const count = plan.fuel?.[entry.slug] ?? 0
@@ -153,7 +169,27 @@ export function weight(lines: Line[], cargoPct: number): Weight {
 }
 
 /** Blocks that add nothing to the total because their weight is not known. */
-export const weightless = (lines: Line[]) => lines.filter((l) => !(l.entry.data.mass > 0)).map((l) => l.entry)
+export const weightless = (lines: Line[]) => lines.filter((l) => !l.guessed && !(l.entry.data.mass > 0)).map((l) => l.entry)
+
+/** Takes back one change of the blocks, from `before` to `after`, and leaves alone what else was done since. */
+export function takeBack(now: PlanBlock[], before: PlanBlock[], after: PlanBlock[]): PlanBlock[] {
+  const out = [...now]
+  const find = (list: PlanBlock[], slug: string) => list.find((b) => b.slug === slug)
+  for (const slug of new Set([...before, ...after].map((b) => b.slug))) {
+    const was = find(before, slug), became = find(after, slug), is = find(now, slug)
+    const undone = (value: (b: PlanBlock | undefined) => number) => Math.max(0, value(is) + value(was) - value(became))
+    const b: PlanBlock = { ...(is ?? was ?? became!), count: undone((x) => x?.count ?? 0) }
+    if (was?.dirs || became?.dirs || is?.dirs) {
+      b.dirs = Object.fromEntries(DIRECTIONS.map((d) => [d, undone((x) => x?.dirs?.[d] ?? 0)] as const).filter(([, n]) => n > 0))
+      b.count = Math.max(b.count, assigned(b))
+    }
+    const at = out.findIndex((x) => x.slug === slug)
+    if (at >= 0) out.splice(at, 1, ...(b.count ? [b] : []))
+    // Back to where it was.
+    else if (b.count) out.splice(before.findIndex((x) => x.slug === slug), 0, b)
+  }
+  return out
+}
 
 // --- parts ---
 
@@ -519,7 +555,8 @@ export function recommend(cls: string, build: Line[], catalog: Catalog, s: PlanS
   if (!sized.length && s.sizePref === 'exact') return none('No thruster of this type is selected.')
   if (!sized.length) return none(`No ${s.sizePref} thrusters of this type in the data.`)
   if (!options.some((o) => o.thrust > 0)) {
-    return none(s.atmosphere > 0 ? 'Gives no thrust in an atmosphere.' : 'Gives no thrust without an atmosphere.')
+    if (s.atmosphere <= 0) return none('Gives no thrust without an atmosphere.')
+    return none(sized.some((e) => efficiency(e.data.thruster!, 1) > 0) ? 'The air is too thin here.' : 'Gives no thrust in an atmosphere.')
   }
 
   const dirs = plannedDirections(s)

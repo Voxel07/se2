@@ -487,7 +487,9 @@ export class Ship {
   get canRedo() { return this.undone.length > 0 }
   /** Whether something would be lost. */
   get unsaved() { return this.done.at(-1) !== this.saved }
-  markSaved() { this.saved = this.done.at(-1) }
+  /** What to give markSaved() if more may change while the ship is being written. */
+  get last() { return this.done.at(-1) }
+  markSaved(at = this.last) { this.saved = at }
 
   /** Puts a block against the side of another one. It lines up with that block's edges
    *  as far as both sizes allow, or stands on any cell if fine is set. */

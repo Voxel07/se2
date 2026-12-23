@@ -152,6 +152,21 @@ func (e *Entry) Validate() error {
 	return nil
 }
 
+// sameCategory has categories that the wiki spells in two ways, or unlike all the others.
+var sameCategory = map[string]string{
+	"Interior Pillars":    "Interior Pillar",
+	"Stand-alone storage": "Stand-Alone Storage",
+}
+
+// TidyCategories gives the same category the same name everywhere.
+func TidyCategories(entries []Entry) {
+	for i := range entries {
+		if name, ok := sameCategory[entries[i].Category]; ok {
+			entries[i].Category = name
+		}
+	}
+}
+
 // knownPower has the kW of blocks that the wiki gives none or 0 for, from the game's
 // files (WindTurbine_WindTurbineDefinition: MaxOutput, and
 // O2H2Generator250_ItemToResourceConverter: PowerableBlockResourceRequiredToOperate).

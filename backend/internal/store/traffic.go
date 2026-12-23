@@ -197,7 +197,7 @@ type PlanInfo struct {
 
 // planOrders are the columns the list of all builds can be sorted by.
 var planOrders = map[string]string{
-	"name": "name", "browser": "owner", "kinds": "kinds", "bytes": "bytes", "created": "created_at", "updated": "updated_at", "opened": "opened_at",
+	"name": "name", "browser": "owner", "kinds": "kinds", "bytes": "size", "created": "created_at", "updated": "updated_at", "opened": "opened_at",
 }
 
 // AllPlans lists everyone's builds whose name, UUID or browser matches.
@@ -216,7 +216,7 @@ func (s *Store) AllPlans(ctx context.Context, search, order string, descending b
 		return nil, 0, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, name, LOWER(HEX(LEFT(owner, 4))), COALESCE(JSON_LENGTH(data, '$.blocks'), 0) AS kinds,
-		bytes, created_at, updated_at, opened_at`+where+` ORDER BY `+column+`, id LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+		bytes + blueprint_bytes AS size, created_at, updated_at, opened_at`+where+` ORDER BY `+column+`, id LIMIT ? OFFSET ?`, append(args, limit, offset)...)
 	if err != nil {
 		return nil, 0, err
 	}

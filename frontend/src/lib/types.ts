@@ -118,6 +118,8 @@ export interface Plan {
   data: PlanData
   createdAt: string
   updatedAt: string
+  /** Bytes of the ship that is kept with it for the 3D view, if there is one. */
+  blueprint?: number
 }
 /** A build in the list, without its content. */
 export type PlanSummary = Omit<Plan, 'data'>

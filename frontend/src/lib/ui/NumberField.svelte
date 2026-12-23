@@ -16,7 +16,8 @@
     type="number" {min} {max} {step} {value}
     onchange={(e) => {
       const n = e.currentTarget.valueAsNumber
-      onchange(Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : min)
+      // An empty field gets its old value back.
+      if (Number.isFinite(n)) onchange(Math.min(max, Math.max(min, n)))
       e.currentTarget.value = String(value)
     }}
   />
