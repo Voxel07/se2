@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { FUEL, fuels, isGenerator, isRenewable, recharge, storageOptions, type Estimate, type Fuel, type Line, type Mode, type Resource, type Supply, type Usage } from '../calc.ts'
+  import { FUEL, fuels, isGenerator, isRenewable, powerUsers, recharge, storageOptions, upgrades, type Estimate, type Fuel, type Line, type Mode, type PowerUser, type Resource, type Supply, type Usage } from '../calc.ts'
   import { amount, duration, mass, num, pct, rate } from '../format.ts'
-  import { catalog } from '../state.svelte.ts'
-  import type { Entry, PlanData } from '../types.ts'
+  import { catalog, notify } from '../state.svelte.ts'
+  import type { Entry, PlanBlock, PlanData } from '../types.ts'
   import Icon from './Icon.svelte'
   import NumberField from './NumberField.svelte'
   import Stepper from './Stepper.svelte'
+  import Upgrades from './Upgrades.svelte'
   import UseChart, { type Part } from './UseChart.svelte'
 
   let { data = $bindable(), lines, est, readonly }: { data: PlanData; lines: Line[]; est: Estimate; readonly: boolean } = $props()
@@ -57,6 +58,18 @@
     ...(electric.iceLoad > 0 ? [{ name: 'O2/H2 generators', value: electric.iceLoad, color: 'ice' as const }] : []),
     ...(electric.otherLoad > electric.iceLoad ? [{ name: 'Other blocks', value: electric.otherLoad - electric.iceLoad, color: 'other' as const }] : []),
   ]
+
+  /** What is behind the bar for other blocks. O2/H2 generators have their own. */
+  const others = $derived(electric.otherLoad > 0 ? powerUsers(est.lines).filter((x) => !x.ice) : [])
+  const SHOWN = 6
+
+  const better = $derived(upgrades('storage', est.lines, catalog(), s))
+  let before = $state.raw<PlanBlock[]>()
+  function change(next: PlanBlock[], text: string) {
+    before = $state.snapshot(data.blocks) as PlanBlock[]
+    data.blocks = next
+    notify(text)
+  }
 
   const charge = $derived(recharge(est.lines, electric))
   const idleRenewables = $derived(!s.solarAndWind && est.lines.some((l) => isGenerator(l.entry) && isRenewable(l.entry)))
@@ -128,6 +141,10 @@
       {#if !readonly && list.some((x) => pieces(x) < x.room)}<button type="button" onclick={() => fill(list)}>{button}</button>{/if}
     </div>
   {/if}
+{/snippet}
+
+{#snippet user(x: PowerUser)}
+  <li class="user"><Icon entry={x.entry} size={28} /><span class="grow"><b class="n">{num(x.count)} ×</b> {x.entry.name}</span><span class="n">{rate('Electricity', (x.draw * s.otherLoadPct) / 100)}</span></li>
 {/snippet}
 
 {#snippet hydrogenPanel()}
@@ -231,7 +248,19 @@
           { name: 'Can supply', value: rate('Electricity', electric.maxOutput) },
         ]}
         available={{ name: 'Generated', value: electric.generated }}
-        rows={able.map((m) => ({ name: m.name, value: electric[m.key].draw, bad: electric[m.key].overload, parts: powerParts(electric[m.key]) }))} />
+        rows={able.map((m) => ({ name: m.name, value: electric[m.key].draw, bad: electric[m.key].overload, parts: powerParts(electric[m.key]) }))}>
+        {#if others.length}
+          <div>
+            <h3 class="soft">Other blocks that use power</h3>
+            <ul>{#each others.slice(0, SHOWN) as x (x.entry.slug)}{@render user(x)}{/each}</ul>
+            {#if others.length > SHOWN}
+              <details><summary class="small">{others.length - SHOWN} more</summary>
+                <ul>{#each others.slice(SHOWN) as x (x.entry.slug)}{@render user(x)}{/each}</ul></details>
+            {/if}
+            {#if s.otherLoadPct < 100}<p class="soft small">At {pct(s.otherLoadPct)} of their maximum.</p>{/if}
+          </div>
+        {/if}
+      </UseChart>
       <div class="stack">
         {#if uses('Hydrogen') || hydrogen.stored > 0 || hydrogen.generated > 0}
           <!-- Tanks can give thousands of times what thrusters use, so that is a number and not a bar. -->
@@ -263,6 +292,11 @@
         </section>
       </div>
     </div>
+
+    {#if before && !readonly}
+      <p class="note row spread"><span>The build was changed.</span><button type="button" onclick={() => { data.blocks = before!; before = undefined }}>Undo</button></p>
+    {/if}
+    <Upgrades title="Better battery and tank sizes" {data} list={better} {readonly} onapply={change} />
 
     <section class="panel stack">
       <h2>Reach a flight time</h2>
@@ -297,6 +331,8 @@
   .cols { display: grid; gap: 16px; grid-template-columns: minmax(290px, 390px) minmax(0, 1fr); align-items: start; }
   .store { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
   h3 + ul { margin-top: 6px; }
+  .user { display: flex; align-items: center; gap: 10px; padding: 5px 0; font-size: 0.9375rem; }
+  summary { cursor: pointer; padding: 6px 0; }
   .name { display: grid; line-height: 1.3; }
   .charts { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); }
   dl { display: grid; gap: 14px; margin: 0; }

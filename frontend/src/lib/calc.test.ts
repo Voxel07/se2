@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import {
-  G, applyPicks, assigned, byProducer, cargoShare, cheapestMix, defaultSettings, efficiency, endurance, estimate, firstParts, flight, idleThrusters, isGenerator, maxLoad, mismatched, motion, normalizePlan, parts,
-  rawMaterials, fuels, recharge, recommend, removeOne, resolve, sameThrusters, setDirection, storageOptions, switchThrusters, thrustByDirection, tilts, weight, type Line,
+  G, applyPicks, applyUpgrade, assigned, byProducer, cargoShare, cheapestMix, defaultSettings, efficiency, endurance, estimate, firstParts, flight, idleThrusters, isGenerator, maxLoad, mismatched, motion, normalizePlan, parts,
+  rawMaterials, fuels, recharge, recommend, removeOne, powerUsers, resolve, sameThrusters, setDirection, storageOptions, switchThrusters, thrustByDirection, tilts, unitMass, upgrades, weight, type Line,
 } from './calc.ts'
 import { fromUnit, splitSize, toUnit } from './format.ts'
 import type { Catalog, Entry, EntryData, PlanBlock, PlanData, PlanSettings } from './types.ts'
@@ -632,4 +632,113 @@ test('speeds survive a change of unit', () => {
   expect(toUnit(300, 'km/h')).toBe(1080)
   expect(toUnit(300, 'm/s')).toBe(300)
   for (const n of [1, 50, 333, 500, 1079]) expect(toUnit(fromUnit(n, 'km/h'), 'km/h')).toBe(n)
+})
+
+describe('picking thrusters exactly', () => {
+  const lines = linesOf({ slug: 'hull', count: 50 })
+  test('only the picked ones are suggested', () => {
+    const s = settings({ sizePref: 'exact', thrusters: ['atmo-s'] })
+    expect(recommend('Atmospheric', lines, catalog, s).picks.map((p) => p.entry.slug)).toEqual(['atmo-s'])
+    expect(recommend('Hydrogen', lines, catalog, s).problem).toContain('selected')
+    expect(mismatched(linesOf(up('atmo-l', 1)), s)).toBe(true)
+    expect(mismatched(linesOf(up('atmo-s', 1)), s)).toBe(false)
+  })
+  test('builds from before the setting existed get none', () => {
+    expect(normalizePlan({ settings: { gravity: 1 } as PlanSettings }).settings).toMatchObject({ thrusters: [], leanDeg: 0, sizePref: 'any' })
+  })
+})
+
+describe('lean target', () => {
+  const blocks: PlanBlock[] = [{ slug: 'hull', count: 50 }, { slug: 'atmo-s', count: 3, dirs: { left: 3 } }]
+  test('the suggested thrusters hold the ship at every angle asked for, and one less does not', () => {
+    for (const leanDeg of [1, 10, 15, 30, 45, 75, 90]) {
+      const s = settings({ leanDeg, sizePref: 'small' })
+      const r = recommend('Atmospheric', linesOf(...blocks), catalog, s)
+      const after = linesOf(...applyPicks(blocks, r.picks))
+      const m = weight(after, 100).loaded
+      const dirs = thrustByDirection(after, m, s)
+      expect(dirs.find((d) => d.dir === 'down')!.count).toBe(0)
+      for (const t of tilts(dirs, m, s)!) {
+        expect(t.hold).toBeGreaterThanOrEqual(leanDeg - 1e-3)
+        const side = dirs.find((d) => d.dir === t.against)!
+        // Independent of requiredAccel: the part of the weight that pulls sideways. Three to the left were there already.
+        if (side.count > 3) expect(side.thrust - 10_000).toBeLessThan(m * G * Math.sin((leanDeg * Math.PI) / 180))
+      }
+    }
+  })
+  test('does nothing in space, and never asks for less than planning all directions', () => {
+    expect(recommend('Hydrogen', linesOf(...blocks), catalog, settings({ gravity: 0, leanDeg: 30 })).picks.map((p) => p.dirs)).toEqual([{ up: 2 }])
+    const side = (o: Partial<PlanSettings>) => thrustByDirection([], 1000, settings(o)).find((d) => d.dir === 'left')!.required
+    expect(side({ leanDeg: 5, allDirections: true })).toBe(5000)
+    expect(side({ leanDeg: 5 })).toBeCloseTo(1000 * G * Math.sin((5 * Math.PI) / 180))
+  })
+})
+
+test('lists the blocks that draw power, and they add up to the load', () => {
+  const lines = linesOf({ slug: 'refinery', count: 3 }, { slug: 'battery', count: 2 }, { slug: 'hull', count: 1 }, up('atmo-s', 1))
+  const users = powerUsers(lines)
+  expect(users.map((x) => [x.entry.slug, x.count, x.draw])).toEqual([['refinery', 3, 150]])
+  expect(flight(lines, 1000, settings({ otherLoadPct: 50 })).supplies[0].otherLoad).toBe(75)
+})
+
+describe('better sizes', () => {
+  const sized: Catalog = new Map(catalog)
+  // The game's batteries, with their cells.
+  for (const [slug, sizeM, mass, capacity, kw] of [['b05', 0.5, 81, 50, 200], ['b15', 1.5, 773, 1000, 1600], ['b25', 2.5, 2902, 4000, 9600]] as const) {
+    sized.set(slug, make(slug, { mass, sizeM, storage: { resource: 'Electricity', capacity }, flows: [{ resource: 'Electricity', maxIn: kw, maxOut: kw }] }))
+  }
+  sized.delete('battery')
+  const build = (...blocks: PlanBlock[]) => resolve({ blocks, have: {}, fuel: {}, settings: defaultSettings() }, sized).lines
+  const many: PlanBlock[] = [{ slug: 'hull', count: 20 }, up('atmo-l', 3), { slug: 'b05', count: 170 }]
+
+  test('many small batteries: as light as brute force finds, and nothing gets worse', () => {
+    const s = settings()
+    const list = upgrades('storage', build(...many), sized, s)
+    expect(list.map((u) => u.goal)).toEqual(['lighter', 'stronger'])
+    let best = Infinity
+    for (let a = 0; a <= 170; a++) for (let b = 0; b <= 9; b++) for (let c = 0; c <= 3; c++) {
+      if (a * 50 + b * 1000 + c * 4000 >= 8500) best = Math.min(best, a * 101 + b * 793 + c * 2922)
+    }
+    expect(list[0].then.mass + 20 * list[0].then.count).toBe(best)
+    for (const u of list) {
+      expect(u.then.mass).toBeLessThanOrEqual(u.now.mass)
+      expect(u.then.strength).toBeGreaterThanOrEqual(8500)
+      expect(u.then.hover!).toBeGreaterThan(u.now.hover!)
+      // What was promised is what the build then has.
+      const after = build(...applyUpgrade(many, u))
+      const w = weight(after, 100)
+      expect(w.empty).toBeCloseTo(u.then.empty)
+      const f = flight(after, w.loaded, s)
+      expect(f.hoverSeconds).toBeCloseTo(u.then.hover!)
+      expect(f.supplies[0].stored).toBeCloseTo(u.then.strength)
+    }
+    expect(list[1].then.strength).toBeGreaterThan(8500 * 1.5)
+  })
+  test('never leaves the ship with too little output', () => {
+    // 20 small ones give 4000 kW. One medium holds as much, but gives only 1600.
+    const lines = build({ slug: 'hull', count: 100 }, up('atmo-l', 30), { slug: 'b05', count: 20 })
+    const s = settings({ cargoPct: 0 })
+    expect(flight(lines, weight(lines, 0).loaded, s).supplies[0].peak).toMatchObject({ draw: 3000, overload: false })
+    for (const u of upgrades('storage', lines, sized, s)) expect(u.picks.reduce((n, p) => n + p.count * p.entry.data.flows![0].maxOut, 0)).toBeGreaterThanOrEqual(3000)
+  })
+  test('thrusters keep their thrust in every direction, loose ones stay', () => {
+    const blocks: PlanBlock[] = [{ slug: 'hull', count: 20 }, { slug: 'atmo-s', count: 90, dirs: { up: 60, forward: 21, left: 4 } }]
+    const s = settings()
+    const [u] = upgrades('thrusters', build(...blocks), sized, s)
+    expect([u.goal, u.now.count]).toEqual(['lighter', 85])
+    const next = applyUpgrade(blocks, u)
+    expect(next.reduce((n, b) => n + (b.slug === 'hull' ? 0 : b.count - assigned(b)), 0)).toBe(5)
+    const [was, is] = [blocks, next].map((b) => thrustByDirection(build(...b), 0, s))
+    is.forEach((d, i) => expect(d.thrust).toBeGreaterThanOrEqual(was[i].thrust))
+    expect(u.then.mass).toBeLessThan(u.now.mass)
+  })
+  test('says nothing when the sizes are fine, not wanted, or hardly matter', () => {
+    const s = settings()
+    expect(upgrades('storage', build({ slug: 'hull', count: 20 }, { slug: 'b25', count: 3 }), sized, s)).toEqual([])
+    expect(upgrades('storage', build({ slug: 'hull', count: 5000 }, { slug: 'b05', count: 20 }), sized, s)).toEqual([])
+    const small = build({ slug: 'hull', count: 5 }, up('atmo-s', 60))
+    expect(upgrades('thrusters', small, sized, s)).not.toEqual([])
+    expect(upgrades('thrusters', small, sized, settings({ sizePref: 'small' }))).toEqual([])
+    expect(upgrades('thrusters', small, sized, settings({ sizePref: 'exact', thrusters: ['atmo-s'] }))).toEqual([])
+  })
 })

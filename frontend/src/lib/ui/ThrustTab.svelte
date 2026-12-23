@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { applyPicks, cargoShare, idleThrusters, LARGE_FROM_M, maxLoad, mismatched, motion, recommend, sameThrusters, switchThrusters, THRUSTER_CLASSES, thrustByDirection, tilts, type Line, type Recommendation, type Weight } from '../calc.ts'
-  import { angle, distance, force, fromUnit, mass, num, pct, rate, seconds, SPEED_UNITS, toUnit, type SpeedUnit } from '../format.ts'
+  import { applyPicks, cargoShare, idleThrusters, LARGE_FROM_M, maxLoad, mismatched, motion, recommend, sameThrusters, switchThrusters, THRUSTER_CLASSES, thrustByDirection, tilts, upgrades, type Line, type Recommendation, type Weight } from '../calc.ts'
+  import { angle, distance, force, fromUnit, mass, num, pct, rate, seconds, splitSize, SPEED_UNITS, toUnit, type SpeedUnit } from '../format.ts'
   import { app, catalog, notify, setSpeedUnit } from '../state.svelte.ts'
-  import type { PlanBlock, PlanData, SizePref } from '../types.ts'
+  import type { Entry, PlanBlock, PlanData, SizePref } from '../types.ts'
   import Icon from './Icon.svelte'
   import MassScale from './MassScale.svelte'
   import NumberField from './NumberField.svelte'
+  import Upgrades from './Upgrades.svelte'
 
   let { data = $bindable(), lines, w, readonly }: { data: PlanData; lines: Line[]; w: Weight; readonly: boolean } = $props()
   const s = $derived(data.settings)
@@ -18,13 +19,23 @@
     { value: 'any', name: 'Any size' },
     { value: 'small', name: 'Small' },
     { value: 'large', name: 'Large' },
+    { value: 'exact', name: 'Pick exactly' },
   ]
 
   const dirs = $derived(thrustByDirection(lines, w.loaded, s))
   const limit = $derived(maxLoad(dirs[0].thrust, w.empty, s))
   const share = $derived(cargoShare(limit, w))
   const idle = $derived(idleThrusters(lines, s))
-  const plans = $derived(s.thrusterClasses.map((c) => recommend(c, lines, catalog(), s)))
+  /** Every thruster of the chosen types, to pick from. */
+  const models = $derived(
+    s.thrusterClasses.map((c) => ({
+      name: c,
+      list: [...catalog().values()].filter((e) => e.kind === 'block' && e.data.thruster?.class === c).sort((a, b) => (a.data.sizeM ?? 0) - (b.data.sizeM ?? 0)),
+    })),
+  )
+  /** Types with something to suggest: when picking exactly, only those with a thruster picked. */
+  const classes = $derived(s.sizePref === 'exact' ? models.filter((m) => m.list.some((e) => s.thrusters.includes(e.slug))).map((m) => m.name) : s.thrusterClasses)
+  const plans = $derived(classes.map((c) => recommend(c, lines, catalog(), s)))
   const usable = $derived(plans.filter((p) => !p.problem && p.picks.length))
   const lightest = $derived(usable.length > 1 ? usable.reduce((a, b) => (b.addedMass < a.addedMass ? b : a)) : undefined)
   // What a full hold needs, next to what an empty one needs.
@@ -38,11 +49,13 @@
   const loads = $derived([{ name: 'Empty', kg: w.empty }, ...(w.full > w.empty ? [{ name: 'Full', kg: w.full }] : [])])
   const moves = $derived(loads.map((l) => motion(dirs, l.kg, s)))
   const leans = $derived(tilts(dirs, w.loaded, s))
+  const short = $derived(s.leanDeg > 0 ? (leans ?? []).filter((l) => l.hold + 1e-3 < s.leanDeg) : [])
+  const better = $derived(upgrades('thrusters', lines, catalog(), s))
 
   // Thrusters already in the build can be swapped for ones that fit the selection.
   const wrong = $derived(mismatched(lines, s))
   const swaps = $derived(
-    s.thrusterClasses.map((c) => recommend(c, lines, catalog(), s, true)).filter((p) => p.removed.length && (p.problem || !sameThrusters(p, lines))),
+    classes.map((c) => recommend(c, lines, catalog(), s, true)).filter((p) => p.removed.length && (p.problem || !sameThrusters(p, lines))),
   )
   const current = $derived(swaps[0]?.removed.map((r) => `${num(r.count)} × ${r.entry.name}`).join(', '))
   let before = $state.raw<PlanBlock[]>()
@@ -51,6 +64,12 @@
     data.blocks = blocks
     notify(text)
   }
+  function pickSize(v: SizePref) {
+    // Starts with the thrusters the ship has.
+    if (v === 'exact' && !s.thrusters.length) s.thrusters = lines.filter((l) => l.entry.data.thruster).map((l) => l.entry.slug)
+    s.sizePref = v
+  }
+  const pickModel = (e: Entry, on: boolean) => (s.thrusters = on ? [...s.thrusters, e.slug] : s.thrusters.filter((x) => x !== e.slug))
   function toggle(c: string) {
     s.thrusterClasses = THRUSTER_CLASSES.filter((x) => (x === c) !== s.thrusterClasses.includes(x))
   }
@@ -77,6 +96,10 @@
       <NumberField label="Acceleration" unit="m/s²" value={s.accel} min={0.1} max={200} onchange={(n) => (s.accel = n)} />
     </div>
     <p class="soft small">The reserve is lift beyond hovering, so the ship can climb. Acceleration applies to the other directions, and to all of them in space.</p>
+    {#if s.gravity > 0}
+      <NumberField label="Lean without sliding" unit="°" value={s.leanDeg} max={90} onchange={(n) => (s.leanDeg = n)} />
+      <p class="soft small">How far the ship should lean and still stay in place. Thrusters for the four sides are then suggested too. 0 means no target.</p>
+    {/if}
 
     <h3>Thrusters to use</h3>
     <div class="seg">
@@ -86,10 +109,23 @@
     </div>
     <div class="seg">
       {#each sizes as o (o.value)}
-        <button type="button" aria-pressed={s.sizePref === o.value} onclick={() => (s.sizePref = o.value)}>{o.name}</button>
+        <button type="button" aria-pressed={s.sizePref === o.value} onclick={() => pickSize(o.value)}>{o.name}</button>
       {/each}
     </div>
-    <p class="soft small">Large means {LARGE_FROM_M} m and up.</p>
+    {#if s.sizePref === 'exact'}
+      {#each models as m (m.name)}
+        <fieldset>
+          <legend class="soft small">{m.name}</legend>
+          {#each m.list as e (e.slug)}
+            <label class="check"><input type="checkbox" checked={s.thrusters.includes(e.slug)} onchange={(ev) => pickModel(e, ev.currentTarget.checked)} />
+              <span class="model"><span>{splitSize(e.name, e.data.sizeM).size || e.name}</span><span class="soft small">{force(e.data.thruster!.thrustN)}, {mass(e.data.mass)}</span></span></label>
+          {/each}
+        </fieldset>
+      {/each}
+      <p class="soft small">Only ticked thrusters are suggested.</p>
+    {:else}
+      <p class="soft small">Large means {LARGE_FROM_M} m and up.</p>
+    {/if}
     <label class="check"><input type="checkbox" bind:checked={s.allDirections} />Plan all six directions, not just lift</label>
   </section>
 
@@ -146,7 +182,7 @@
       {#if !lines.length}
         <p class="panel soft">Add the ship's blocks first.</p>
       {:else if !plans.length}
-        <p class="panel soft">Choose at least one thruster type.</p>
+        <p class="panel soft">{s.thrusterClasses.length ? 'Tick at least one thruster to use.' : 'Choose at least one thruster type.'}</p>
       {/if}
       <div class="cards">
         {#each lines.length ? plans : [] as p (p.class)}
@@ -166,6 +202,7 @@
       </div>
     </section>
     {#if !wrong}{@render switching()}{/if}
+    <Upgrades title="Better thruster sizes" {data} list={better} {readonly} onapply={change} />
 
     <section class="panel stack">
       <div class="row spread"><h2>Speeding up and slowing down</h2>
@@ -209,12 +246,16 @@
       <section class="panel stack">
         <h2>How far the ship can lean</h2>
         {#if leans}
+          {#if s.leanDeg > 0}
+            {#if short.length}<p class="note warn">Slides before {num(s.leanDeg)}° with {new Intl.ListFormat('en').format(short.map((l) => l.name.toLowerCase()))}. Add more {new Intl.ListFormat('en').format(short.map((l) => l.against))} thrusters.</p>
+            {:else}<p class="good">Holds its place up to your target of {num(s.leanDeg)}° on every side.</p>{/if}
+          {/if}
           <div class="scroll">
             <table>
               <thead><tr><th>Leaning</th><th>Held by</th><th class="r">Stays in place up to</th><th class="r">Keeps its height up to</th></tr></thead>
               <tbody>
                 {#each leans as l (l.name)}
-                  <tr><td>{l.name}</td><td class="soft">{l.against} thrusters</td><td class={['r n', l.hold < 5 && 'warn']}>{angle(l.hold)}</td><td class="r n">{angle(l.height)}</td></tr>
+                  <tr><td>{l.name}</td><td class="soft">{l.against} thrusters</td><td class={['r n', s.leanDeg > 0 ? (short.includes(l) ? 'warn' : 'good') : l.hold < 5 && 'warn']}>{angle(l.hold)}</td><td class="r n">{angle(l.height)}</td></tr>
                 {/each}
               </tbody>
             </table>
@@ -280,6 +321,9 @@
   dd { margin: 0; font-size: 1.5rem; }
   .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 16px; }
   .pick { display: flex; gap: 10px; align-items: center; }
+  fieldset { border: 0; margin: 0; padding: 0; }
+  legend { padding: 0; }
+  .model { display: flex; flex: 1; justify-content: space-between; align-items: baseline; gap: 10px; }
   .dirs { display: block; }
   .cap { text-transform: capitalize; }
   .short { max-width: 165px; }

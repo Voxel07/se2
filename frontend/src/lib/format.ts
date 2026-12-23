@@ -54,7 +54,7 @@ export const toUnit = (ms: number, unit: SpeedUnit) => Math.round(ms * SPEED_UNI
 export const fromUnit = (n: number, unit: SpeedUnit) => n / SPEED_UNITS[unit]
 
 export const distance = (m: number) => scaled(m, ['m', 'km'])
-export const angle = (deg: number) => (deg >= 180 ? 'Any' : `${Math.floor(deg)}°`)
+export const angle = (deg: number) => (deg >= 180 ? 'Any' : `${Math.floor(deg + 1e-3)}°`)
 
 export function ago(iso: string): string {
   const min = Math.round((Date.now() - new Date(iso).getTime()) / 60000)
