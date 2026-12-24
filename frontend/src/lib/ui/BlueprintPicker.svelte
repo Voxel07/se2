@@ -1,5 +1,6 @@
 <script lang="ts">
   import { num } from '../format.ts'
+  import Loader from './Loader.svelte'
 
   let { onpick, busy }: { onpick: (file: File, name?: string, info?: File) => void; busy: boolean } = $props()
 
@@ -41,7 +42,7 @@
   <label class="button">Choose folder<input class="sr" type="file" webkitdirectory onchange={(e) => scan(pick(e))} /></label>
   <label class="button">Choose file<input class="sr" type="file" accept=".vrb,.json,.zip" onchange={(e) => { const [f] = pick(e); if (f) onpick(f) }} /></label>
 </div>
-{#if busy}<p class="soft" role="status">Reading the blueprint…</p>
+{#if busy}<Loader text="Reading the blueprint…" />
 {:else if found.length}
   <ul class="list">
     {#each found as f (f.file.webkitRelativePath)}

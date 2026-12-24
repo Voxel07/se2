@@ -2,10 +2,12 @@
   import { onDestroy } from 'svelte'
   import { api } from '../lib/api.ts'
   import { emptyPlan, normalizePlan, resolve, weight } from '../lib/calc.ts'
+  import { deliver } from '../lib/deliver.ts'
   import { ago, mass, num } from '../lib/format.ts'
   import { findUuid, local, type LocalBuild } from '../lib/local.ts'
   import { attempt, catalog, copyText, go, leaving, notify } from '../lib/state.svelte.ts'
   import type { Plan, PlanBlock, PlanData, PlanSummary } from '../lib/types.ts'
+  import DeleteBuilds from '../lib/ui/DeleteBuilds.svelte'
   import ImportDialog from '../lib/ui/ImportDialog.svelte'
 
   let plans = $state.raw<PlanSummary[]>()
@@ -19,6 +21,10 @@
   let importing = $state(false)
   let removing = $state<string>()
   let wanted = $state('')
+  /** UUIDs of the builds that are ticked, to delete them together. */
+  let ticked = $state.raw<string[]>([])
+  let deleting = $state(false)
+  const chosen = $derived(plans?.filter((p) => ticked.includes(p.id)) ?? [])
 
   async function load() {
     await leaving.save
@@ -32,6 +38,16 @@
     lost = kept.filter((b) => !ids.has(b.id) && b.mine)
     plans = p
     await refresh(p)
+    // Changes to builds that signed-in people share.
+    for (const b of opened) {
+      if (!b.unsaved || !b.data) continue
+      const saved = await deliver(b).catch(() => undefined)
+      if (gone) return
+      if (!saved) continue
+      const copy = { ...saved, mine: false }
+      local.put(copy)
+      opened = opened.map((x) => (x.id === b.id ? copy : x))
+    }
   }
   /** Sends changes the server did not get, and loads builds this browser has no
    *  current copy of, one at a time. Usually there are none. */
@@ -39,7 +55,7 @@
     for (const { id, updatedAt } of list) {
       const copy = copies[id]
       if (copy?.unsaved && copy.data) {
-        const p = await api.savePlan(id, copy.name, copy.data).catch(() => undefined)
+        const p = await deliver(copy).catch(() => undefined)
         if (gone) return
         if (p) {
           keep(p)
@@ -88,6 +104,15 @@
       plans = plans?.filter((x) => x.id !== p.id)
     }
     removing = undefined
+  }
+  async function removeChosen() {
+    const ids = chosen.map((p) => p.id)
+    const out = await attempt(() => api.deletePlans(ids))
+    if (!out) return
+    ids.forEach(local.forget)
+    plans = plans?.filter((x) => !ids.includes(x.id))
+    ticked = []
+    notify(`${num(out.deleted)} ${out.deleted === 1 ? 'build' : 'builds'} deleted.`)
   }
   function forget(b: LocalBuild) {
     // The last copy there may be.
@@ -148,9 +173,17 @@
       <button type="button" class="primary" onclick={() => create('New build')}>New build</button>
     </div>
   {:else}
+    {#if plans.length > 1}
+      <div class="row several">
+        <label class="check"><input type="checkbox" checked={chosen.length === plans.length} indeterminate={chosen.length > 0 && chosen.length < plans.length}
+          onchange={(e) => (ticked = e.currentTarget.checked ? plans!.map((p) => p.id) : [])} />Select all</label>
+        {#if chosen.length}<button type="button" class="danger" onclick={() => (deleting = true)}>Delete {num(chosen.length)} selected</button>{/if}
+      </div>
+    {/if}
     <ul class="panel list">
       {#each plans as p (p.id)}
         <li class="row">
+          {#if plans.length > 1}<input type="checkbox" checked={ticked.includes(p.id)} aria-label="Select {p.name}" onchange={() => (ticked = ticked.includes(p.id) ? ticked.filter((x) => x !== p.id) : [...ticked, p.id])} />{/if}
           {@render about(p.id, p.name, copies[p.id]?.data)}
           <span class="soft small when">changed {ago(p.updatedAt)}</span>
           {#if p.blueprint}<a class="button" href="/view/{p.id}">3D view</a>{/if}
@@ -200,10 +233,13 @@
   </section>
 </div>
 
+{#if deleting}<DeleteBuilds names={chosen.map((p) => p.name)} onconfirm={removeChosen} onclose={() => (deleting = false)} />{/if}
 {#if importing}<ImportDialog action="Create build" onclose={() => (importing = false)} onimport={create} />{/if}
 
 <style>
   .list { padding: 4px 18px; }
+  /* The box is above those of the builds. */
+  .several { padding-left: 19px; min-height: 40px; }
   li + li { border-top: 1px solid var(--line); }
   li { padding: 10px 0; }
   .about { flex-basis: 320px; display: grid; justify-items: start; }

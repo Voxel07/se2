@@ -35,7 +35,7 @@
   <nav aria-label="Main">
     <a class="brand" href="/"><img src="/favicon.svg" alt="" width="30" height="30" /><span>SE2 Planner</span></a>
     <a href="/" aria-current={!route.length ? 'page' : undefined}>Builds</a>
-    <a href="/view" aria-current={route[0] === 'view' ? 'page' : undefined}>3D view</a>
+    <a href={app.ship ? `/view/${app.ship}` : '/view'} aria-current={route[0] === 'view' ? 'page' : undefined}>3D view</a>
     <a href="/data" aria-current={route[0] === 'data' ? 'page' : undefined}>Data</a>
     {#if app.me.admin}<a href="/admin" aria-current={route[0] === 'admin' ? 'page' : undefined}>Admin</a>{/if}
     {#if app.actions}<div class="actions">{@render app.actions()}</div>{/if}

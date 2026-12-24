@@ -49,6 +49,17 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) (any, error)
 	}{stats, s.Traffic.started, s.Traffic.perMinute, used, s.Store.MaxBytes}, nil
 }
 
+// deleteAnyPlans deletes builds, whoever made them.
+func (s *Server) deleteAnyPlans(w http.ResponseWriter, r *http.Request) (any, error) {
+	ids, err := readIDs(w, r)
+	if err != nil {
+		return nil, err
+	}
+	n, err := s.Store.DeletePlans(r.Context(), nil, ids)
+	s.Log.Info("administrator deleted builds", "name", s.Auth.admin(r), "builds", n)
+	return map[string]int{"deleted": n}, err
+}
+
 func (s *Server) allPlans(w http.ResponseWriter, r *http.Request) (any, error) {
 	const pageSize = 50
 	page, _ := strconv.Atoi(r.FormValue("page"))

@@ -1,14 +1,17 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte'
-  import { byProducer, firstParts, parts, rawMaterials, type FirstPick, type Line } from '../calc.ts'
+  import { onDestroy, untrack } from 'svelte'
+  import { byProducer, firstParts, firstTotals, parts, rawMaterials, revert, type FirstPick, type Line } from '../calc.ts'
   import { mass, num, pct } from '../format.ts'
   import { app, attempt, catalog, closeToast, notify, saveFirst } from '../state.svelte.ts'
   import type { Entry, PlanData } from '../types.ts'
+  import BuildNext from './BuildNext.svelte'
   import EntryEditor from './EntryEditor.svelte'
   import Icon from './Icon.svelte'
   import Stepper from './Stepper.svelte'
 
-  let { data = $bindable(), lines, readonly }: { data: PlanData; lines: Line[]; readonly: boolean } = $props()
+  let { data = $bindable(), picked = $bindable(), lines, readonly }: { data: PlanData; picked: Record<string, number>; lines: Line[]; readonly: boolean } = $props()
+  /** Collecting everything, or taking parts out to build with them. */
+  let building = $state(untrack(() => Object.values(picked).some((n) => n > 0)))
   let hideDone = $state(false)
   let suggesting = $state.raw<Entry>()
 
@@ -24,7 +27,7 @@
 
   const first = $derived(firstParts(lines, catalog()))
   const guesses = $derived(first.filter((f) => f.guessed).length)
-  const firstTotal = $derived([...Map.groupBy(first, (f) => f.item)].map(([item, fs]) => ({ item, name: fs[0].name, n: fs.reduce((n, f) => n + f.count * f.blocks, 0) })).sort((a, b) => b.n - a.n))
+  const firstTotal = $derived(firstTotals(first))
   const enter = (f: FirstPick, item: string, count: number) => attempt(() => saveFirst(f.entry.slug, { item, count: Math.max(1, count) }))
 
   const set = (slug: string, n: number) => (data.have = { ...data.have, [slug]: n })
@@ -32,11 +35,7 @@
   function setAll(after: Record<string, number>, text: string) {
     const before = $state.snapshot(data.have)
     data.have = after
-    const undo = () => {
-      const now = $state.snapshot(data.have), slugs = new Set([...Object.keys(before), ...Object.keys(now)])
-      data.have = Object.fromEntries([...slugs].map((s) => [s, (now[s] ?? 0) === (after[s] ?? 0) ? (before[s] ?? 0) : now[s]]))
-    }
-    alerts.push(notify(text, false, undo))
+    alerts.push(notify(text, false, () => (data.have = revert($state.snapshot(data.have), before, after))))
   }
   const alerts: number[] = []
   onDestroy(() => alerts.forEach(closeToast))
@@ -45,6 +44,11 @@
 {#if !list.length}
   <div class="panel empty"><p>Add blocks and the parts they need show up here.</p></div>
 {:else}
+  <div class="row views" role="group" aria-label="What to do">
+    <button type="button" aria-pressed={!building} onclick={() => (building = false)}>Collect parts</button>
+    <button type="button" aria-pressed={building} onclick={() => (building = true)}>Build blocks</button>
+  </div>
+  {#if building}<BuildNext bind:data bind:picked {lines} {readonly} />{:else}
   <div class="cols">
     <div class="stack">
     <section class="panel stack">
@@ -138,11 +142,13 @@
       </ul>
     </section>
   </div>
+  {/if}
 {/if}
 
 {#if suggesting}<EntryEditor entry={suggesting} onclose={() => (suggesting = undefined)} />{/if}
 
 <style>
+  .views { margin-bottom: 14px; }
   .cols { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) minmax(240px, 320px); align-items: start; }
   .bar { height: 12px; border-radius: 6px; background: var(--raised); overflow: hidden; }
   .bar div { height: 100%; background: var(--good); }

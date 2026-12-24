@@ -20,6 +20,8 @@ export const app = $state({
   speedUnit: storedSpeedUnit(),
   /** Buttons the open page puts at the right edge of the header. */
   actions: undefined as Snippet | undefined,
+  /** UUID of the open build if a ship was saved with it. The menu's 3D view then shows that one. */
+  ship: undefined as string | undefined,
   /** Alerts at the top right, oldest first. */
   toasts: [] as { id: number; text: string; bad: boolean; undo?: () => void }[],
   me: { login: false, admin: '', saveSeconds: 10 } as Me,

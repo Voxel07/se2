@@ -34,6 +34,8 @@ from this file and the README.
 | A tab of a build | `frontend/src/lib/ui/`: `BuildTab`, `PartsTab`, `ThrustTab`, `EnergyTab`. `Planner.svelte` holds them and the numbers on top |
 | Loading and saving a build | `frontend/src/pages/PlanPage.svelte`, copies in the browser in `lib/local.ts`. `follow()` takes over edits from other tabs |
 | Data page and editing of blocks | `pages/DataPage.svelte`, `ui/EntryEditor.svelte`, `lib/changes.ts` |
+| Picking blocks to build next | `ui/BuildNext.svelte` in the Parts tab, `partsToTake()` and `build()` in `calc.ts` |
+| Changes of several people to one build | `receive()` and `look()` in `pages/PlanPage.svelte`, `lib/merge.ts`, `lib/deliver.ts`, `UpdatePlan()` in `store/store.go` |
 | Admin page | `pages/AdminPage.svelte` with `TrafficTab`, `RequestsTab`, `AllBuildsTab` |
 | Units and number formats | `frontend/src/lib/format.ts` |
 | Colours and shared classes | `frontend/src/app.css` |
@@ -70,15 +72,15 @@ The browser calls the API only through `frontend/src/lib/api.ts`. `Handler()` in
 | Routes | Handlers in `backend/internal/api/` | Tables |
 | --- | --- | --- |
 | `/api/catalog` | `api.go` | `entries`, `overrides`, `first_parts` |
-| `/api/plans` | `api.go` | `plans` |
+| `/api/plans`, `/api/plans/{id}` with `?since` for changes of others, `/api/plans/delete` for several | `api.go` | `plans` |
 | `/api/plans/{id}/blueprint`, the ship of a build | `api.go` | `plans` |
 | `/api/blueprints`, with `?blocks` for the 3D view | `api.go` | |
-| `/api/blueprints/blocks` (what can be placed), `/api/blueprints/edit` (gives a zip) | `api.go` | |
+| `/api/blueprints/blocks` (what can be placed, `later` lists those only in the Playtest), `/api/blueprints/edit` (gives a zip) | `api.go` | |
 | `/api/models`, `/models/{file}`, `/models/{level}/{file}` | `models.go`, files from `MODELS_DIR` | |
 | `/api/requests`, `/api/admin/requests` | `requests.go` | `change_requests` |
 | `/api/sync`, `/api/icons` | `api.go`, work done in `wiki/sync.go` | `wiki_pages`, `sync_runs`, `icons` |
 | `/api/me`, `/api/session`, `/api/auth` | `api.go`, `auth.go` | |
-| `/api/admin/traffic`, `/api/admin/plans` | `admin.go` | `traffic`, `visits`, `plans` |
+| `/api/admin/traffic`, `/api/admin/plans`, `/api/admin/plans/delete` | `admin.go` | `traffic`, `visits`, `plans` |
 
 The server stores a build's JSON as it is. When a setting is added, give it a value in
 `defaultSettings()`. When one is renamed or dropped, take the old one out in `normalizePlan()`,
@@ -106,6 +108,12 @@ because saved builds still have it.
   too heavy gets the times for its upward thrusters at full power, one without upward thrusters those
   of the suggested ones. Reactors and ice are used first; batteries and tanks only help when those are
   too weak, and carry on when the fuel is gone.
+- **Without thrusters** nothing is assumed: `estimate()` only counts the other blocks (`grounded()`), because the build may be a
+  station. The suggested thrusters stand in only if there are some already, but none pushes up.
+- **Stationary builds** (`stationary` in the settings) have no Thrust tab, no numbers and no warnings about flying. Thrusters on
+  them are blocks like any other: they weigh something and need parts, but use nothing.
+- **Parts to take along:** what was collected counts for the whole build, so the parts in blocks that are built (`built` in the
+  build) are taken off first. Marking blocks as built raises what was collected to at least what is in them.
 - **Electric and hydrogen thrusters together:** they share the weight evenly. When one kind runs dry,
   the other carries on alone and uses more, if it can hold the ship. Without electricity the flight
   ends as long as other blocks need some. The Energy tab shows how long each lasts, and how much power
@@ -143,10 +151,20 @@ because saved builds still have it.
   address, so switching an existing planner from http to https starts new, empty sessions.
 - Every build has a UUID. Whoever has it can open the build, by link or by pasting it on the Builds
   page, and save a copy. Only the browser that made a build can change it. A copy holds only the build.
+- The exception are builds whose owner opened them while signed in (`together` in `plans`, never taken back): everyone who is signed
+  in can change those, but not delete them or save a ship to them. Builds of visitors stay theirs, so that an administrator who
+  looks at one does not change it by accident.
+- A build is saved with the time of the version it is based on. If the server has a newer one, it answers with 412, and the browser
+  joins both (`merge.ts`) and sends again. Each kind of block, part count and setting is joined by itself; if both changed the
+  same one, the last to save wins. The browser's copy keeps the version it started from as `base`, so this also works for edits that
+  are sent days later.
+- A shared build is saved after a second, and asks for changes every `LOOK_SECONDS` while its tab is in sight. That is 20 of the
+  300 requests a minute for each open tab. There is no open connection, which proxies would cut.
 - A build can have its blueprint with it, as the file or zip it came in, up to 8 MB (`maxKept`). It is in a column of
   its own, so that lists and builds load without it; `blueprint` in the JSON is only its size. The link `/view/<UUID>`
-  opens it. It is copied and deleted with the build, and like the build only its own browser can change it: *Save* on
-  someone else's ship makes a build of your own.
+  opens it. It is copied and deleted with the build, and like the build only its own browser can change it. Everyone
+  else can only look at the ship (`locked` in `openship.svelte.ts`), also signed-in people who share the build, and has to
+  save a copy before editing or downloading it. *Stats* then shows the build it came with.
 - *Save* in the 3D view (Ctrl+S) sends the ship. Unlike the counts of its blocks it is never sent by itself: the
   server has to write the whole file for it.
 - Links use the address in the browser, so others can only open them if they reach the planner there.
@@ -188,8 +206,12 @@ because saved builds still have it.
   cd backend
   go run ./cmd/genblockmap -game "E:/SteamLibrary/steamapps/common/SpaceEngineers2"
   go run ./cmd/genmodels -game "E:/SteamLibrary/steamapps/common/SpaceEngineers2" -models ../models
-  go run ./cmd/genlibrary -game "E:/SteamLibrary/steamapps/common/SpaceEngineers2" -base "<Blueprints folder>/<ship>"
+  go run ./cmd/genlibrary -game "E:/SteamLibrary/steamapps/common/SpaceEngineers2" -next "E:/SteamLibrary/steamapps/common/SpaceEngineers2Playtest" -base "<Blueprints folder>/<ship>"
   ```
+
+  `-next` is a newer version of the game, for blocks that are only there. `blockmap.json` and `shapes.json` hold two such blocks
+  of the Playtest (4.2): Cryo Pod 2.5 m and Conveyor Adaptor Short 1.5 m. With the main game's files alone, `genblockmap` and
+  `genmodels` drop them.
 
 ### The helper process and the queues
 
@@ -275,6 +297,9 @@ table of types (`schema.go`), so it can copy a block from one file to another (`
 - **An unchanged ship comes out byte for byte the same.** The tests check that; keep it so.
 - **New blocks** come from `library.br`, generated by `cmd/genlibrary`: one clean block of every kind, taken from the
   game's worlds. What an owner did to it is reset in `cleaned()`: cargo, damage, names, texts, links to other blocks.
+  Ten blocks are in no world. `startsOf()` reads what the parts of a new one start with from the game's `*_Server.def` files
+  instead. `Fighter Cockpit 3 m` and `Trade Terminal 2.5 m` are still missing, because no file shows how some of their values
+  are written, and so are the moving parts of rotors, pistons, hinges and wheels, which are grids of their own.
 - **The pivot** has the exact place of a block, and as its ID that block's `CubeBlockDefinition` (or Functional or
   Powerable), not the block's own. When the block is gone, `choosePivot()` takes another one.
 - **`snapshot.vrb`** lists the parts of every kind of block in the ship. It is written anew when kinds are added.
@@ -321,11 +346,10 @@ game update, make it again and look whether it still loads.
   thrusters and conveyors are in `lib/recipes/`, one file for each family, with the shared tools in `workpiece.ts`.
   They need at most 1,200 triangles and must show which way a block faces. A family can be turned differently in one of its
   sizes, which no test finds, so compare each with the game's: `bun tools/look.ts out.png "Landing Gear 5 m"` in
-  `frontend/` draws both from three sides. It needs the game's models in `models/`. The Cryo Pod has none there, so its
-  direction is a guess.
+  `frontend/` draws both from three sides. It needs the game's models in `models/`, or in the folder that `MODELS_DIR` names.
   Sides that face away are not drawn, so a test looks for gaps with rays. Irregular ones are made in Blender: the
   `.blend` files in `frontend/blender/` are the source, `export.py` there writes them to `src/lib/models/`, and
-  `ownmodels.ts` finds them. Both kinds are drawn by hand after the game's models. Never put in parts of the game's
+  `ownmodels.ts` finds them. They need less than 2,000 triangles, and the block's recipe is shown until they are loaded. Both kinds are drawn by hand after the game's models. Never put in parts of the game's
   own files, not even reduced ones.
 - **Which one is shown:** a file from the folder `MODELS_DIR` itself, then the game's model in the quality chosen under
   *Models*, then our own, then the box. The choice stays in the browser. What the
@@ -335,7 +359,9 @@ game update, make it again and look whether it still loads.
   Full detail (113 MB) and High (37 MB, the default) use Medium (17 MB) for what is far away; Low has 2 MB.
   `genmodels -levels 1,2` writes only those. A material called `paint` takes the block's colour.
 - **After changing a `.blend` file,** run `blender -b --factory-startup -P frontend/blender/export.py`. Blender writes the
-  folder it was saved from into the file, so look for personal paths before committing one.
+  folder it was saved from into the file, so look for personal paths before committing one. The files are packed with zstd, so
+  unpack them for that. A file saved by a script has the user's documents folder in it, unless the script opened an existing
+  `.blend` with its windows (`load_ui=True`) first.
 - **Moving parts** such as guns and drill heads are models of their own. `Pieces()` in `gamefiles/pieces.go` finds them
   and where they hang, and `genmodels` puts them into the block's file.
 - **Moving blocks:** `show()` draws the block to place with its real model, `lift()` the selected ones somewhere else.
@@ -375,7 +401,7 @@ game update, make it again and look whether it still loads.
 - **What is far away** is drawn from level 2, from where a metre has less than 20 pixels. Level 3 is too rough even there: blocks lose
   their colours. Full detail with 170,000 blocks went from 40 ms to 9 ms for a picture this way, and to 6 ms close up.
 - **Blocks and PCU** stand beside the name. The PCU come from the catalog (`pcu.ts`), which lacks some: then it says *at least*.
-- **Frames per second** are shown there, too, while the view moves. `framerate.ts` counts what the screen gets, for a moment
+- **Frames per second** are shown at the top left of the view while it moves. `framerate.ts` counts what the screen gets, for a moment
   longer than something changes, and not while models load. The screen's own rate is the most it can show.
 - **Detail of the real models:** `genmodels` writes the game's levels 0, everything, to 3. There is a level 4, but that is little
   more than boxes. Level 1 is the default for the sake of weaker graphics cards and because it is a third of the size. Some small

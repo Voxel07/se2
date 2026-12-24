@@ -63,7 +63,7 @@
       <span class="small soft">{app.me.admin}</span>
       <button type="button" onclick={logout}>Sign out</button>
     </div>
-    {#if tab === 'builds'}<AllBuildsTab load={(q) => signedIn(() => api.allPlans(q))} />
+    {#if tab === 'builds'}<AllBuildsTab load={(q) => signedIn(() => api.allPlans(q))} remove={(ids) => signedIn(() => api.deleteAnyPlans(ids))} />
     {:else if tab === 'requests'}<RequestsTab run={signedIn} />
     {:else}<TrafficTab load={(r) => signedIn(() => api.traffic(r))} />{/if}
   </div>

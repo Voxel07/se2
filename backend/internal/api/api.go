@@ -86,11 +86,14 @@ func (s *Server) Handler() http.Handler {
 	route("GET /api/plans/{id}", s.getPlan)
 	route("PUT /api/plans/{id}", s.updatePlan)
 	route("DELETE /api/plans/{id}", s.deletePlan)
+	route("POST /api/plans/delete", s.deletePlans)
 	route("POST /api/plans/{id}/copy", s.copyPlan)
 	route("GET /api/plans/{id}/blueprint", s.getPlanBlueprint)
 	route("PUT /api/plans/{id}/blueprint", s.savePlanBlueprint)
 	route("POST /api/blueprints", s.readBlueprint)
-	route("GET /api/blueprints/blocks", func(http.ResponseWriter, *http.Request) (any, error) { return blueprint.Placeable(), nil })
+	route("GET /api/blueprints/blocks", func(http.ResponseWriter, *http.Request) (any, error) {
+		return map[string][]string{"names": blueprint.Placeable(), "later": blueprint.Later()}, nil
+	})
 	route("POST /api/blueprints/edit", s.editBlueprint)
 	route("GET /api/models", s.listModels)
 	mux.HandleFunc("GET /models/{file}", s.model)
@@ -101,6 +104,7 @@ func (s *Server) Handler() http.Handler {
 	route("POST /api/auth/logout", s.logout)
 	route("GET /api/admin/traffic", s.admin(s.getTraffic))
 	route("GET /api/admin/plans", s.admin(s.allPlans))
+	route("POST /api/admin/plans/delete", s.admin(s.deleteAnyPlans))
 	route("GET /api/admin/requests", s.admin(s.openRequests))
 	route("POST /api/admin/requests/{id}/accept", s.admin(s.acceptRequest))
 	route("POST /api/admin/requests/{id}/decline", s.admin(s.declineRequest))
@@ -150,6 +154,10 @@ func (s *Server) wrap(h handler) http.Handler {
 				code, err = http.StatusNotFound, errors.New("not found")
 			case errors.Is(err, store.ErrLimit):
 				code, err = http.StatusConflict, errors.New("this session has reached its storage limit; delete something first")
+			case errors.Is(err, store.ErrChanged):
+				code = http.StatusPreconditionFailed
+			case errors.Is(err, store.ErrSignIn):
+				code = http.StatusUnauthorized
 			case errors.Is(err, store.ErrFull):
 				code = http.StatusInsufficientStorage
 			case errors.Is(err, store.ErrTooMuch), errors.Is(err, store.ErrRequests):
@@ -381,6 +389,8 @@ func (s *Server) startSync(w http.ResponseWriter, r *http.Request) (any, error) 
 type planBody struct {
 	Name string          `json:"name"`
 	Data json.RawMessage `json:"data"`
+	// Base is the updatedAt of the version that was changed, see UpdatePlan.
+	Base *time.Time `json:"base"`
 }
 
 func readPlan(w http.ResponseWriter, r *http.Request) (planBody, error) {
@@ -422,16 +432,26 @@ func (s *Server) createPlan(w http.ResponseWriter, r *http.Request) (any, error)
 	return s.Store.CreatePlan(r.Context(), s.owner(w, r), b.Name, b.Data)
 }
 
-// getPlan opens a build for everyone who has its UUID.
+func (s *Server) caller(w http.ResponseWriter, r *http.Request) store.Caller {
+	return store.Caller{Owner: s.owner(w, r), SignedIn: s.Auth.admin(r) != ""}
+}
+
+// getPlan opens a build for everyone who has its UUID. With the time of the version that the
+// browser has as since, it answers with null as long as there is no newer one.
 func (s *Server) getPlan(w http.ResponseWriter, r *http.Request) (any, error) {
-	p, mine, err := s.Store.OpenPlan(r.Context(), s.owner(w, r), r.PathValue("id"))
+	by := s.caller(w, r)
+	p, mine, err := s.Store.OpenPlan(r.Context(), by, r.PathValue("id"))
 	if err != nil {
 		return nil, err
 	}
+	if since, err := time.Parse(time.RFC3339Nano, r.FormValue("since")); err == nil && since.Equal(p.UpdatedAt) {
+		return nil, nil
+	}
 	return struct {
 		*store.Plan
-		Mine bool `json:"mine"`
-	}{p, mine}, nil
+		Mine     bool `json:"mine"`
+		Editable bool `json:"editable"`
+	}{p, mine, p.MayEdit(by)}, nil
 }
 
 func (s *Server) updatePlan(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -439,11 +459,34 @@ func (s *Server) updatePlan(w http.ResponseWriter, r *http.Request) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	return s.Store.UpdatePlan(r.Context(), s.owner(w, r), r.PathValue("id"), b.Name, b.Data, s.budget(r))
+	return s.Store.UpdatePlan(r.Context(), s.caller(w, r), r.PathValue("id"), b.Name, b.Data, b.Base, s.budget(r))
 }
 
 func (s *Server) deletePlan(w http.ResponseWriter, r *http.Request) (any, error) {
 	return map[string]bool{"ok": true}, s.Store.DeletePlan(r.Context(), s.owner(w, r), r.PathValue("id"))
+}
+
+func readIDs(w http.ResponseWriter, r *http.Request) ([]string, error) {
+	var b struct {
+		IDs []string `json:"ids"`
+	}
+	if err := decode(w, r, &b); err != nil {
+		return nil, err
+	}
+	if len(b.IDs) == 0 || len(b.IDs) > 1000 {
+		return nil, bad("choose 1 to 1000 builds")
+	}
+	return b.IDs, nil
+}
+
+func (s *Server) deletePlans(w http.ResponseWriter, r *http.Request) (any, error) {
+	owner := s.owner(w, r)
+	ids, err := readIDs(w, r)
+	if err != nil {
+		return nil, err
+	}
+	n, err := s.Store.DeletePlans(r.Context(), &owner, ids)
+	return map[string]int{"deleted": n}, err
 }
 
 func (s *Server) copyPlan(w http.ResponseWriter, r *http.Request) (any, error) {

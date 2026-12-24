@@ -74,6 +74,8 @@ export interface PlanBlock {
 export type SizePref = 'any' | 'small' | 'large' | 'exact'
 
 export interface PlanSettings {
+  /** The build stays where it is. Nothing about flying is worked out, and thrusters are blocks like any other. */
+  stationary: boolean
   /** Gravity in g. 0 means space. */
   gravity: number
   /** 0 = vacuum, 1 = full atmosphere. */
@@ -108,6 +110,8 @@ export interface PlanData {
   blocks: PlanBlock[]
   /** Parts already collected, by item slug. */
   have: Record<string, number>
+  /** Blocks that already stand in the game, by slug. */
+  built: Record<string, number>
   /** Reactor fuel and ice on board, by item slug. */
   fuel: Record<string, number>
   settings: PlanSettings
@@ -120,6 +124,8 @@ export interface Plan {
   updatedAt: string
   /** Bytes of the ship that is kept with it for the 3D view, if there is one. */
   blueprint?: number
+  /** Its owner had it open while signed in, so everyone who is signed in can change it. */
+  together?: boolean
 }
 /** A build in the list, without its content. */
 export type PlanSummary = Omit<Plan, 'data'>

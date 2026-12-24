@@ -122,7 +122,7 @@ const bed: Recipe = (w, [x0, y0, z0], [x1, y1, z1]) => {
   w.box('metal', [(x0 + x1) / 2 - 0.3, y0 + 0.02, z0 + 0.03], [(x0 + x1) / 2 + 0.3, y0 + 0.07, z0 + 0.07])
 }
 
-/** A reclined bed under a glass hood, the head at the back. The game has no model to go by. */
+/** A reclined bed under a glass hood, the head at the back. Shown until the model from Blender is loaded. */
 const cryoPod: Recipe = (w, [x0, y0, z0], [x1, y1, z1]) => {
   const x = (x0 + x1) / 2
   w.box('paint', [x0, y0, z0 + 0.02], [x1, y0 + 0.4, z1 - 0.02])

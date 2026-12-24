@@ -53,15 +53,15 @@ func (d *Def) Refs() []string {
 // Content is the folder with the game's data.
 func Content(game string) string { return filepath.Join(game, "GameData", "Vanilla", "Content") }
 
-// Defs reads all definitions of blocks.
-func Defs(content string) ([]*Def, error) {
+// Defs reads all definitions of blocks, and those in the folders of more.
+func Defs(content string, more ...string) ([]*Def, error) {
 	var (
 		wg   sync.WaitGroup
 		mu   sync.Mutex
 		defs []*Def
 		sem  = make(chan struct{}, 16)
 	)
-	for _, root := range []string{"Blocks", "Armors"} {
+	for _, root := range append([]string{"Blocks", "Armors"}, more...) {
 		err := filepath.WalkDir(filepath.Join(content, root), func(p string, e fs.DirEntry, err error) error {
 			if err != nil || e.IsDir() || filepath.Ext(p) != ".def" {
 				return err

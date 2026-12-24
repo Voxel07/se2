@@ -112,7 +112,9 @@ changes that visitors suggest. It needs a login with Authentik:
 ## Good to know
 
 - **Your builds** belong to the browser you made them in. Anyone with the link can open a build and save
-  a copy, but not change yours.
+  a copy, but not change yours. The same goes for ships in the 3D view.
+- **Together:** if you open your build while signed in, everyone who is signed in can change it, and you see each other's
+  changes. Signing in is what administrators do, see above.
 - **Edits** are kept in the browser at once and sent to the server every few seconds.
 - **Blueprints** are in `%AppData%\SpaceEngineers2\AppData\Blueprints`. Ones from the Workshop are in
   `<Steam library>\steamapps\workshop\content\1133870`.

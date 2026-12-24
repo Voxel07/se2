@@ -32,6 +32,8 @@ type EntryBody = Pick<Entry, 'kind' | 'name' | 'category' | 'data'>
 export interface OpenedPlan extends Plan {
   /** False when another browser made it. Then it can only be viewed and copied. */
   mine: boolean
+  /** It is this browser's, or it is shared among those who are signed in and someone is here. */
+  editable: boolean
 }
 
 const id = encodeURIComponent
@@ -70,8 +72,14 @@ export const api = {
   plans: () => call<PlanSummary[]>('GET', '/plans'),
   plan: (pid: string) => call<OpenedPlan>('GET', `/plans/${id(pid)}`),
   createPlan: (name: string, data: PlanData) => call<Plan>('POST', '/plans', { name, data }),
-  savePlan: (pid: string, name: string, data: PlanData) => call<Plan>('PUT', `/plans/${id(pid)}`, { name, data }),
+  /** Answers with null while there is no newer version than the one saved at that time. */
+  newerPlan: (pid: string, since: string) => call<OpenedPlan | null>('GET', `/plans/${id(pid)}?${new URLSearchParams({ since })}`),
+  /** With base, the updatedAt of the version that was changed, a newer one is not replaced: error 412. */
+  savePlan: (pid: string, name: string, data: PlanData, base?: string) => call<Plan>('PUT', `/plans/${id(pid)}`, { name, data, base }),
   deletePlan: (pid: string) => call('DELETE', `/plans/${id(pid)}`),
+  deletePlans: (ids: string[]) => call<{ deleted: number }>('POST', '/plans/delete', { ids }),
+  /** For administrators: builds of any browser. */
+  deleteAnyPlans: (ids: string[]) => call<{ deleted: number }>('POST', '/admin/plans/delete', { ids }),
   copyPlan: (pid: string) => call<Plan>('POST', `/plans/${id(pid)}/copy`),
   /** The ship that was saved with a build. */
   planBlueprint: async (pid: string) => new File([await call<Blob>('GET', `/plans/${id(pid)}/blueprint`, undefined, true)], 'blueprint'),
@@ -79,8 +87,8 @@ export const api = {
   readBlueprint: async (file: File) => call<BlueprintResult>('POST', '/blueprints', upload(file)),
   /** Every block of a blueprint with its place, for the 3D view. */
   viewBlueprint: async (file: File) => call<BlueprintView>('POST', '/blueprints?blocks', upload(file)),
-  /** The blocks that the editor can add. */
-  placeable: () => call<string[]>('GET', '/blueprints/blocks'),
+  /** The blocks that the editor can add. Those in later are only in a newer version of the game, such as the Playtest. */
+  placeable: () => call<{ names: string[]; later: string[] | null }>('GET', '/blueprints/blocks'),
   /** Writes a changed or new ship and answers with a zip archive for the game's folder. */
   editBlueprint(changes: BlueprintChanges & { name: string; pcu: number }, icon: Blob | null, opened?: { file: File; info?: File }) {
     const form = new FormData()

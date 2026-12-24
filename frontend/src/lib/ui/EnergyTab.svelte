@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { FUEL, fuels, isGenerator, isRenewable, powerUsers, recharge, storageOptions, takeBack, upgrades, type Estimate, type Fuel, type Line, type Mode, type PowerUser, type Resource, type Supply, type Usage } from '../calc.ts'
+  import { FUEL, fuels, grounded, isGenerator, isRenewable, powerUsers, recharge, storageOptions, takeBack, upgrades, type Estimate, type Fuel, type Line, type Mode, type PowerUser, type Resource, type Supply, type Usage } from '../calc.ts'
   import { amount, duration, mass, num, pct, rate } from '../format.ts'
   import { catalog, notify } from '../state.svelte.ts'
   import type { Entry, PlanBlock, PlanData } from '../types.ts'
@@ -11,6 +11,8 @@
 
   let { data = $bindable(), lines, est, readonly }: { data: PlanData; lines: Line[]; est: Estimate; readonly: boolean } = $props()
   const s = $derived(data.settings)
+  /** Nothing flies, so there is one way to use power instead of three. */
+  const still = $derived(grounded(lines, s))
   const f = $derived(est.flight)
   const electric = $derived(f.supplies[0])
   const hydrogen = $derived(f.supplies[1])
@@ -36,16 +38,16 @@
   // --- what the thrusters need ---
   const uses = (resource: Resource) => est.lines.some((l) => l.entry.data.thruster?.resource === resource)
   /** Hydrogen only matters with thrusters that burn it, planned or built, or with something on board that holds or makes it. */
-  const withHydrogen = $derived(uses('Hydrogen') || s.thrusterClasses.includes('Hydrogen') || [...holds('Hydrogen'), ...iceUsers].some((e) => count.get(e.slug)))
+  const withHydrogen = $derived(uses('Hydrogen') || (!s.stationary && s.thrusterClasses.includes('Hydrogen')) || [...holds('Hydrogen'), ...iceUsers].some((e) => count.get(e.slug)))
   const hydrogenFirst = $derived(uses('Hydrogen') && !uses('Electricity'))
-  const used = $derived(f.supplies.filter((x) => x.stored > 0 || x.generated > 0 || x.peak.draw > 0))
-  const options = $derived((['Electricity', 'Hydrogen'] as const).filter(uses).map((r) => ({ resource: r, list: storageOptions(r, est.lines, catalog(), s) })))
+  const used = $derived(f.supplies.filter((x) => (!still || x.resource === 'Electricity') && (x.stored > 0 || x.generated > 0 || x.peak.draw > 0)))
+  const options = $derived((['Electricity', 'Hydrogen'] as const).filter((r) => (still ? r === 'Electricity' && electric.otherLoad > 0 : uses(r))).map((r) => ({ resource: r, list: storageOptions(r, est.lines, catalog(), s) })))
   const needsBoth = $derived(options.length > 1 && options.every((o) => o.list.some((x) => x.count > 0)))
 
   const space = $derived(s.gravity <= 0)
-  const noLift = $derived(!space && f.hoverThrottle === Infinity)
+  const noLift = $derived(!still && !space && f.hoverThrottle === Infinity)
   /** The columns. A mode the ship cannot do has nothing to show. */
-  const modes = $derived<{ key: Mode; name: string; can: boolean }[]>([
+  const modes = $derived<{ key: Mode; name: string; can: boolean }[]>(still ? [{ key: 'hover', name: 'Running', can: true }] : [
     { key: 'hover', name: space ? 'Drifting' : 'Hovering', can: !noLift },
     { key: 'cruise', name: 'Flying', can: !noLift && !(space && !f.mainDir) },
     { key: 'lift', name: 'Full lift', can: f.liftSeconds !== undefined },
@@ -193,7 +195,7 @@
       <label class="check"><input type="checkbox" bind:checked={s.solarAndWind} />Solar panels and wind turbines are running</label>
       {@render fuel('Electricity', 'Reactor fuel on board', 'Fill the reactors')}
       <div><h3 class="soft">Batteries</h3>{@render storage('Electricity')}</div>
-      <label class="field"><span>Power draw of all blocks but thrusters: <b class="n">{pct(s.otherLoadPct)}</b> of their maximum</span>
+      <label class="field"><span>Power draw of all blocks{s.stationary ? '' : ' but thrusters'}: <b class="n">{pct(s.otherLoadPct)}</b> of their maximum</span>
         <input type="range" min="0" max="100" step="5" bind:value={s.otherLoadPct} />
       </label>
       <p class="soft small">Batteries start full. Sun and wind count at full output. Fuel adds to the weight.</p>
@@ -202,9 +204,11 @@
   </div>
 
   <div class="stack">
-    {#if est.assumed}
+    {#if still && !s.stationary}
+      <p class="note small soft">There are no thrusters yet, so this is only what the other blocks use. For a build that never flies, choose <i>Stationary</i> on the Build tab.</p>
+    {:else if est.assumed}
       <p class="note warn small">No thruster pushes up yet. These times assume the suggested {new Intl.ListFormat('en').format(est.assumed.picks.map((k) => `${num(k.count)} × ${k.entry.name}`))}.</p>
-    {:else if !space && !noLift && !f.canHover}
+    {:else if !still && !space && !noLift && !f.canHover}
       <p class="note warn small">At this load the ship is too heavy to hover. The times are for the upward thrusters at full power.</p>
     {/if}
     {#each empty as x (x.entry.slug)}
@@ -224,7 +228,7 @@
 
     {#if used.length}
       <section class="panel stack">
-        <h2>Flight time</h2>
+        <h2>{still ? 'Running time' : 'Flight time'}</h2>
         <div class="scroll">
           <table class="lasts">
             <thead><tr><td></td>{#each modes as m (m.key)}<th class="r">{m.name}</th>{/each}</tr></thead>
@@ -240,7 +244,7 @@
             </tbody>
           </table>
         </div>
-        {#if used.some((x) => x.peak.overload && x.maxOutput > 0)}<p class="note warn">The {used.filter((x) => x.peak.overload && x.maxOutput > 0).map((x) => `${x.resource === 'Hydrogen' ? 'tanks and O2/H2 generators' : 'batteries and generators'} (${rate(x.resource, x.maxOutput)} of ${rate(x.resource, x.peak.draw)})`).join(' and the ')} cannot deliver the most this ship can use, so thrusters would run weaker than planned. Add more of them.</p>{/if}
+        {#if used.some((x) => x.peak.overload && x.maxOutput > 0)}<p class="note warn">The {used.filter((x) => x.peak.overload && x.maxOutput > 0).map((x) => `${x.resource === 'Hydrogen' ? 'tanks and O2/H2 generators' : 'batteries and generators'} (${rate(x.resource, x.maxOutput)} of ${rate(x.resource, x.peak.draw)})`).join(' and the ')} cannot deliver {still ? 'what the blocks use' : 'the most this ship can use, so thrusters would run weaker than planned'}. Add more of them.</p>{/if}
       </section>
     {/if}
 
@@ -268,13 +272,13 @@
       <div class="stack">
         {#if uses('Hydrogen') || hydrogen.stored > 0 || hydrogen.generated > 0}
           <!-- Tanks can give thousands of times what thrusters use, so that is a number and not a bar. -->
-          <UseChart title="Hydrogen use" resource="Hydrogen"
+          <UseChart title={still ? 'Hydrogen on board' : 'Hydrogen use'} resource="Hydrogen"
             figures={[
               { name: 'In tanks', value: amount('Hydrogen', hydrogen.stored) },
               ...(hydrogen.fuelled > 0 ? [{ name: 'From ice', value: amount('Hydrogen', hydrogen.fuel) }] : []),
               { name: 'Can supply', value: rate('Hydrogen', hydrogen.maxOutput) },
             ]}
-            rows={[
+            rows={still ? [] : [
               ...able.map((m) => ({ name: m.name, value: hydrogen[m.key].draw, bad: hydrogen[m.key].overload })),
               { name: 'Max used', value: hydrogen.peak.draw, bad: hydrogen.peak.overload },
             ]} />
@@ -286,7 +290,7 @@
               <div><dt>On its own</dt>
                 <dd class={['big n', { bad: charge.alone === Infinity }]}>{charge.alone === Infinity ? 'Not possible' : duration(charge.alone)}</dd>
                 {#if charge.alone === Infinity}<dd class="soft small">{stuck}</dd>{/if}</div>
-              <div><dt>Connected to a base</dt>
+              <div><dt>{s.stationary ? 'With enough power' : 'Connected to a base'}</dt>
                 <dd class="big n">{charge.fastest === Infinity ? 'Not known' : duration(charge.fastest)}</dd>
                 {#if charge.fastest === Infinity}<dd class="soft small">A battery has no input entered</dd>{/if}</div>
             </dl>
@@ -303,10 +307,10 @@
     <Upgrades title="Better battery and tank sizes" {data} list={better} {readonly} onapply={change} />
 
     <section class="panel stack">
-      <h2>Reach a flight time</h2>
-      <div class="target"><NumberField label={s.gravity > 0 ? 'Hovering for' : 'Flying for'} unit="minutes" value={s.targetMinutes} min={1} max={100000} onchange={(n) => (s.targetMinutes = n)} /></div>
+      <h2>{still ? 'Reach a running time' : 'Reach a flight time'}</h2>
+      <div class="target"><NumberField label={still ? 'Running for' : s.gravity > 0 ? 'Hovering for' : 'Flying for'} unit="minutes" value={s.targetMinutes} min={1} max={100000} onchange={(n) => (s.targetMinutes = n)} /></div>
       {#if !options.length}
-        <p class="soft">Add thrusters first. Then this shows how many batteries or tanks are needed.</p>
+        <p class="soft">{still ? 'Nothing uses power yet. Once something does, this shows how many batteries are needed.' : 'Add thrusters first. Then this shows how many batteries or tanks are needed.'}</p>
       {:else}
         {#if needsBoth}<p>The ship has electric and hydrogen thrusters. Add one from each list.</p>{/if}
         {#each options as o (o.resource)}
@@ -321,7 +325,7 @@
                   {#if p.count && !readonly}<button type="button" onclick={() => set(p.entry, (count.get(p.entry.slug) ?? 0) + p.count)}>Add</button>{/if}
                 </li>
               {:else}
-                <li class="warn">No number of {o.resource === 'Electricity' ? 'batteries' : 'tanks'} reaches this: their own weight becomes too much for the thrusters.</li>
+                <li class="warn">No number of {o.resource === 'Electricity' ? 'batteries' : 'tanks'} reaches this{still ? '.' : ': their own weight becomes too much for the thrusters.'}</li>
               {/each}
             </ul>
           </div>

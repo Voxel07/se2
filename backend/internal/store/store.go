@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +29,9 @@ var schema string
 var (
 	ErrNotFound = errors.New("not found")
 	ErrLimit    = errors.New("limit reached")
+	// ErrChanged means that somebody else has saved the build since the caller last saw it.
+	ErrChanged = errors.New("somebody else changed this build in the meantime")
+	ErrSignIn  = errors.New("sign in again to change this build")
 	// ErrTooMuch is what a budget function returns.
 	ErrTooMuch  = errors.New("too much was saved from this address today, try again tomorrow")
 	ErrRequests = errors.New("too many requests are waiting for an answer, try again later")
@@ -519,16 +523,27 @@ type Plan struct {
 	UpdatedAt time.Time       `json:"updatedAt"`
 	// Blueprint is the size of the ship's file, 0 if the build has none.
 	Blueprint int `json:"blueprint,omitempty"`
-	owner     Owner
-	openedAt  time.Time
+	// Together tells that everyone who is signed in can change it.
+	Together bool `json:"together,omitempty"`
+	owner    Owner
+	openedAt time.Time
 }
 
-const planCols = `id, name, data, created_at, updated_at, blueprint_bytes, owner, opened_at`
+const planCols = `id, name, data, created_at, updated_at, blueprint_bytes, together, owner, opened_at`
+
+// Caller is who asks for a build: a session, and whether somebody is signed in there.
+type Caller struct {
+	Owner    Owner
+	SignedIn bool
+}
+
+// MayEdit tells whether the caller can change the build.
+func (p *Plan) MayEdit(c Caller) bool { return p.owner == c.Owner || p.Together && c.SignedIn }
 
 func scanPlan(r interface{ Scan(...any) error }) (*Plan, error) {
 	var p Plan
 	var data, owner []byte
-	err := r.Scan(&p.ID, &p.Name, &data, &p.CreatedAt, &p.UpdatedAt, &p.Blueprint, &owner, &p.openedAt)
+	err := r.Scan(&p.ID, &p.Name, &data, &p.CreatedAt, &p.UpdatedAt, &p.Blueprint, &p.Together, &owner, &p.openedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -586,17 +601,24 @@ func (s *Store) createPlan(ctx context.Context, owner Owner, name string, data j
 	return s.plan(ctx, id)
 }
 
-// UpdatePlan asks grow first if the build gets larger.
-func (s *Store) UpdatePlan(ctx context.Context, owner Owner, id, name string, data json.RawMessage, grow func(bytes int) error) (*Plan, error) {
-	var before int
-	err := s.db.QueryRowContext(ctx, `SELECT bytes FROM plans WHERE id = ? AND owner = ?`, PlanID(id), owner[:]).Scan(&before)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
+// UpdatePlan asks grow first if the build gets larger. base is when the version was saved that
+// the caller has changed. If there is a newer one, nothing is saved and ErrChanged returned.
+// Without base, the last one to save wins.
+func (s *Store) UpdatePlan(ctx context.Context, by Caller, id, name string, data json.RawMessage, base *time.Time, grow func(bytes int) error) (*Plan, error) {
+	p, err := s.plan(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	if more := len(data) - before; more > 0 {
+	if !p.MayEdit(by) {
+		if p.Together {
+			return nil, ErrSignIn
+		}
+		return nil, ErrNotFound
+	}
+	if base != nil && !p.UpdatedAt.Equal(*base) {
+		return nil, ErrChanged
+	}
+	if more := len(data) - len(p.Data); more > 0 {
 		if err := grow(more); err != nil {
 			return nil, err
 		}
@@ -604,8 +626,15 @@ func (s *Store) UpdatePlan(ctx context.Context, owner Owner, id, name string, da
 			return nil, err
 		}
 	}
-	err = affected(s.db.ExecContext(ctx, `UPDATE plans SET name = ?, data = ?, updated_at = UTC_TIMESTAMP(3), opened_at = UTC_TIMESTAMP(3) WHERE id = ? AND owner = ?`,
-		name, []byte(data), PlanID(id), owner[:]))
+	// The time always moves on, because it tells versions apart.
+	query, args := `UPDATE plans SET name = ?, data = ?, updated_at = GREATEST(UTC_TIMESTAMP(3), updated_at + INTERVAL 1000 MICROSECOND), opened_at = UTC_TIMESTAMP(3) WHERE id = ?`, []any{name, []byte(data), p.ID}
+	if base != nil {
+		query, args = query+` AND updated_at = ?`, append(args, p.UpdatedAt)
+	}
+	err = affected(s.db.ExecContext(ctx, query, args...))
+	if base != nil && errors.Is(err, ErrNotFound) {
+		return nil, ErrChanged // since the look at it above
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -617,13 +646,48 @@ func (s *Store) DeletePlan(ctx context.Context, owner Owner, id string) error {
 	return affected(s.db.ExecContext(ctx, `DELETE FROM plans WHERE id = ? AND owner = ?`, PlanID(id), owner[:]))
 }
 
+// DeletePlans deletes the builds among these that belong to the owner, or all of them if
+// owner is nil. It returns how many there were.
+func (s *Store) DeletePlans(ctx context.Context, owner *Owner, ids []string) (int, error) {
+	defer s.usage.forget()
+	deleted := 0
+	// Ships can be 8 MB each, so not all go in one transaction.
+	for part := range slices.Chunk(ids, 50) {
+		args := make([]any, 0, len(part)+1)
+		for _, id := range part {
+			args = append(args, PlanID(id))
+		}
+		query := `DELETE FROM plans WHERE id IN (?` + strings.Repeat(",?", len(part)-1) + `)`
+		if owner != nil {
+			query, args = query+` AND owner = ?`, append(args, owner[:])
+		}
+		res, err := s.db.ExecContext(ctx, query, args...)
+		if err != nil {
+			return deleted, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return deleted, err
+		}
+		deleted += int(n)
+	}
+	return deleted, nil
+}
+
 // OpenPlan returns a build to anyone who knows its UUID, and whether it belongs
-// to the caller.
-func (s *Store) OpenPlan(ctx context.Context, caller Owner, id string) (p *Plan, mine bool, err error) {
+// to the caller. If its owner is signed in, it is open to everyone who is.
+func (s *Store) OpenPlan(ctx context.Context, by Caller, id string) (p *Plan, mine bool, err error) {
 	if p, err = s.plan(ctx, id); err != nil {
 		return nil, false, err
 	}
-	return p, p.owner == caller, s.opened(ctx, p)
+	mine = p.owner == by.Owner
+	if mine && by.SignedIn && !p.Together {
+		if _, err := s.db.ExecContext(ctx, `UPDATE plans SET together = TRUE WHERE id = ?`, p.ID); err != nil {
+			return nil, false, err
+		}
+		p.Together = true
+	}
+	return p, mine, s.opened(ctx, p)
 }
 
 // opened notes that somebody still wants the build. Once a day is enough.

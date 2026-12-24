@@ -14,7 +14,12 @@ export interface LocalBuild {
   data?: PlanData
   /** Has changes the server did not get yet. */
   unsaved?: boolean
+  /** With unsaved changes: what the server had at updatedAt, to tell them from those of others. */
+  base?: { name: string; data?: PlanData }
 }
+
+/** What to keep as base when the copy is changed. */
+export const baseOf = (b: LocalBuild | undefined): LocalBuild['base'] => (b?.unsaved ? b.base : b?.data && { name: b.name, data: b.data })
 
 const PREFIX = 'se2planner.build.'
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
@@ -25,9 +30,9 @@ export const findUuid = (text: string) => text.match(UUID)?.[0].toLowerCase()
 export const local = {
   /** Tells whether the content was stored too. */
   put(b: LocalBuild): boolean {
-    const { id, name, mine, updatedAt, data, unsaved } = b
+    const { id, name, mine, updatedAt, data, unsaved, base } = b
     try {
-      localStorage.setItem(PREFIX + id, JSON.stringify({ id, name, mine, updatedAt, data, unsaved }))
+      localStorage.setItem(PREFIX + id, JSON.stringify({ id, name, mine, updatedAt, data, unsaved, base: unsaved ? base : undefined }))
       return true
     } catch {
       try {

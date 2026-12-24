@@ -1,6 +1,7 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
   import { assigned, estimate, G, idleThrusters, maxLoad, resolve, thrustByDirection, weight, weightless } from '../calc.ts'
-  import { duration, force, mass, num } from '../format.ts'
+  import { duration, force, mass, num, rate } from '../format.ts'
   import { app, catalog } from '../state.svelte.ts'
   import type { PlanData } from '../types.ts'
   import BuildTab from './BuildTab.svelte'
@@ -10,13 +11,19 @@
 
   let { data = $bindable(), readonly = false }: { data: PlanData; readonly?: boolean } = $props()
 
-  const tabs = ['Build', 'Parts', 'Thrust', 'Energy'] as const
+  type Tab = 'Build' | 'Parts' | 'Thrust' | 'Energy'
+  const stationary = $derived(data.settings.stationary)
+  const tabs = $derived<Tab[]>(stationary ? ['Build', 'Parts', 'Energy'] : ['Build', 'Parts', 'Thrust', 'Energy'])
   // In the address, so that it is still open after loading the page again.
-  let tab = $state(tabs.find((t) => `#${t.toLowerCase()}` === location.hash) ?? 'Build')
-  function show(t: (typeof tabs)[number]) {
-    tab = t
+  let chosen = $state<Tab>(untrack(() => tabs).find((t) => `#${t.toLowerCase()}` === location.hash) ?? 'Build')
+  const tab = $derived(tabs.includes(chosen) ? chosen : 'Build')
+  function show(t: Tab) {
+    chosen = t
     history.replaceState(null, '', t === 'Build' ? location.pathname : `#${t.toLowerCase()}`)
   }
+
+  /** Blocks picked on the Parts tab to be built next. Kept here, so that they stay when the tab changes. */
+  let picked = $state<Record<string, number>>({})
 
   const found = $derived(resolve(data, catalog()))
   const lines = $derived(found.lines)
@@ -41,11 +48,12 @@
       if (spare < 0) return { name, value: mass(spare), tone: 'bad', why: 'Too heavy to lift' }
       return limit.safeMass < on ? { name, value: mass(spare), tone: 'warn', why: 'Less than the reserve' } : { name, value: mass(spare), tone: 'good' }
     }
+    const plain: Cell[] = [{ name: 'Empty weight', value: mass(w.empty) }, { name: 'Full weight', value: mass(w.full) }]
+    if (stationary) return plain
     const most = left('Max lift', w.loaded)
     if (limit && lines.length) most.value = mass(limit.hoverMass)
     return [
-      { name: 'Empty weight', value: mass(w.empty) },
-      { name: 'Full weight', value: mass(w.full) },
+      ...plain,
       most,
       left('Spare lift, empty', w.empty),
       left('Spare lift, full', w.full),
@@ -53,6 +61,15 @@
   })
   const times = $derived.by((): Cell[] => {
     const f = est.flight
+    if (stationary) {
+      const power = f.supplies[0], u = power.hover
+      const why = u.draw > 0 && u.seconds === 0 ? 'Nothing on board gives power' : u.overload ? 'The blocks use more power than can be supplied' : ''
+      return [
+        { name: 'Power generated', value: lines.length ? rate('Electricity', power.generated) : '–' },
+        { name: 'Power used', value: lines.length ? rate('Electricity', u.draw) : '–' },
+        { name: 'Runs for', value: u.draw <= 0 ? '–' : u.seconds === 0 ? 'No supply' : duration(u.seconds), why, tone: why && 'warn' },
+      ]
+    }
     const space = data.settings.gravity <= 0
     const none = !lines.length || (!space && f.hoverThrottle === Infinity)
     const show = (t: number) => (none ? '–' : t === 0 ? 'No supply' : duration(t))
@@ -64,6 +81,7 @@
     ]
   })
   const short = $derived(w.empty * data.settings.gravity * G - up.thrust)
+  const flyer = $derived(lines.some((l) => l.entry.data.thruster))
   const loose = $derived(lines.reduce((n, l) => n + (l.entry.data.thruster ? l.block.count - assigned(l.block) : 0), 0))
 
   function move(e: KeyboardEvent) {
@@ -87,7 +105,7 @@
   </div>
 </div>
 
-{#if lines.length && short > 0}
+{#if !stationary && lines.length && short > 0}
   <div class="note alarm row spread" role="alert">
     <p><b>Not enough lift to fly, even empty.</b>
       {#if up.thrust}The upward thrusters carry {mass(limit!.hoverMass)}, the empty ship weighs {mass(w.empty)}. It needs {force(short)} more.
@@ -95,6 +113,8 @@
       {:else}No thruster pushes up. The empty ship needs {force(short)}.{/if}
       {#if loose}{num(loose)} thrusters have no direction yet; set them on the Build tab.{/if}
       {#if idle && tab !== 'Thrust'}{idle}{/if}</p>
+    <!-- Whoever has no thrusters may not want to fly at all. -->
+    {#if !readonly && !flyer}<button type="button" onclick={() => (data.settings.stationary = true)}>It is stationary</button>{/if}
     {#if tab !== 'Thrust'}<button type="button" onclick={() => show('Thrust')}>Find thrusters</button>{/if}
   </div>
 {/if}
@@ -114,12 +134,12 @@
   <p class="note small soft">The wiki has no weight for {guessed.map((e) => e.name).join(', ')}. The planner adds up {guessed.length > 1 ? 'their' : 'its'} parts instead, which is only an estimate. You can {app.me.admin ? 'enter' : 'suggest'} {guessed.length > 1 ? 'the weights' : 'the weight'} on the <a href="/data">Data page</a>.</p>
 {/if}
 {#if unweighed.length}
-  <p class="note warn small">The wiki has no weight for {unweighed.map((e) => e.name).join(', ')}, so the real ship is heavier than shown.{' '}You can {app.me.admin ? 'enter' : 'suggest'} {unweighed.length > 1 ? 'the weights' : 'the weight'} on the <a href="/data">Data page</a>.</p>
+  <p class="note warn small">The wiki has no weight for {unweighed.map((e) => e.name).join(', ')}, so the real {stationary ? 'build' : 'ship'} is heavier than shown.{' '}You can {app.me.admin ? 'enter' : 'suggest'} {unweighed.length > 1 ? 'the weights' : 'the weight'} on the <a href="/data">Data page</a>.</p>
 {/if}
 
 <div role="tabpanel" id="tab-panel" aria-labelledby="tab-{tab}">
   {#if tab === 'Build'}<BuildTab bind:data {lines} {readonly} />
-  {:else if tab === 'Parts'}<PartsTab bind:data {lines} {readonly} />
+  {:else if tab === 'Parts'}<PartsTab bind:data bind:picked {lines} {readonly} />
   {:else if tab === 'Thrust'}<ThrustTab bind:data lines={loaded} {w} {readonly} />
   {:else}<EnergyTab bind:data {lines} {est} {readonly} />{/if}
 </div>

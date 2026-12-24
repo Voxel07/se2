@@ -31,6 +31,8 @@ type library struct {
 	// Pivots has the ID that a grid's pivot uses, by the ID of the block. This is
 	// not the block's own, but that of the CubeBlockDefinition among its parts.
 	Pivots map[string]string
+	// Later are the blocks that only a newer version of the game has.
+	Later []string
 	// Version is that of the game that saved the empty ship.
 	Version version
 
@@ -60,6 +62,9 @@ func (l *library) sample(kind string) (model, bool) {
 // Placeable lists the blocks that can be added to a ship.
 func Placeable() []string { return slices.Sorted(maps.Keys(blockLibrary().Blocks)) }
 
+// Later lists those of them that only a newer version of the game has, such as the Playtest.
+func Later() []string { return blockLibrary().Later }
+
 // needsPartner tells which blocks are useless alone: the game keeps what turns or
 // slides on them as a second grid.
 func needsPartner(name string) bool {
@@ -71,16 +76,29 @@ func needsPartner(name string) bool {
 	return false
 }
 
+// Kinds is what the game's definitions say about its blocks.
+type Kinds struct {
+	// Parts has the IDs of what each block consists of, by its own ID.
+	Parts map[string][]string
+	// Pivots is that of the library.
+	Pivots map[string]string
+	// Starts has the type of the values that a part of a new block starts with, by the
+	// ID of the part, or "" if it has none.
+	Starts map[string]string
+	// Later has the IDs of the blocks that only a newer version of the game has.
+	Later []string
+}
+
 // MakeLibrary collects one block of every kind from blueprints and worlds. base is a
-// player's blueprint, whose snapshot is used, too. parts has the IDs of what each
-// block consists of, by its own ID, from the game's definitions. Blocks that no file has are made
-// from another one with the same parts.
-func MakeLibrary(base, baseSnapshot, baseInfo []byte, files [][]byte, parts map[string][]string, pivots map[string]string) ([]byte, []string, error) {
+// player's blueprint, whose snapshot is used, too. Blocks that no file has are made
+// from another one with the same parts, or put together from what the game gives a new one.
+func MakeLibrary(base, baseSnapshot, baseInfo []byte, files [][]byte, kinds *Kinds) ([]byte, []string, error) {
+	parts := kinds.Parts
 	types, data, err := contents(base)
 	if err != nil {
 		return nil, nil, err
 	}
-	l := &library{types: types.clone(), Blocks: map[string][]byte{}, Pivots: pivots}
+	l := &library{types: types.clone(), Blocks: map[string][]byte{}, Pivots: kinds.Pivots}
 	if l.Version, err = readVersion(baseInfo); err != nil {
 		return nil, nil, err
 	}
@@ -135,14 +153,29 @@ func MakeLibrary(base, baseSnapshot, baseInfo []byte, files [][]byte, parts map[
 		l.Blocks[name] = best.record
 	}
 	made := slices.Sorted(maps.Keys(l.Blocks))
-	values := map[string][]byte{}
+	values, ofType := map[string][]byte{}, map[string][]byte{}
 	for _, name := range made {
 		if err := eachPart(l.types, l.Blocks[name], func(p component, value []byte) {
 			if values[p.key.String()] == nil {
 				values[p.key.String()] = value
 			}
+			// The shortest is the emptiest.
+			if v := ofType[p.what]; v == nil || len(value) < len(v) || len(value) == len(v) && bytes.Compare(value, v) < 0 {
+				ofType[p.what] = value
+			}
 		}); err != nil {
 			return nil, nil, err
+		}
+	}
+	// What no block of any file has starts like in a new block.
+	for key, what := range kinds.Starts {
+		if values[key] != nil {
+			continue
+		}
+		if what == "" {
+			values[key] = []byte{null}
+		} else if ofType[what] != nil {
+			values[key] = ofType[what]
 		}
 	}
 	var missing []string
@@ -193,6 +226,13 @@ func MakeLibrary(base, baseSnapshot, baseInfo []byte, files [][]byte, parts map[
 		}
 	}
 	l.Types = l.types.bytes()
+	for _, id := range kinds.Later {
+		id, _ := parseGUID(id)
+		if name := blockNames()[id]; l.Blocks[name] != nil {
+			l.Later = append(l.Later, name)
+		}
+	}
+	slices.Sort(l.Later)
 
 	// The empty ship is the base without its blocks and without what its owner did.
 	c := &copier{scan: scan{b: data}, src: types, dst: types}

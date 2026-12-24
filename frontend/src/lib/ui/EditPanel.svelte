@@ -24,7 +24,11 @@
   let query = $state('')
   let category = $state('')
   let shown = $state(60)
-  attempt(api.placeable).then((n) => (editor.names = n ?? []))
+  let later = $state.raw<string[]>([])
+  attempt(api.placeable).then((b) => {
+    editor.names = b?.names ?? []
+    later = b?.later ?? []
+  })
   let searched = 0
   $effect(() => {
     // Once for each time. The field also comes back with the tool, and must not take the keys then.
@@ -131,7 +135,7 @@
         <li>
           <button type="button" class="plain pick" aria-pressed={i.name === editor.name} onclick={() => { editor.pick(i.name); editor.toShip() }}>
             <Icon entry={i.entry} name={i.name} size={32} />
-            <span class="grow name"><span>{label.name}</span><span class="soft small">{label.size}</span></span>
+            <span class="grow name"><span>{label.name}</span><span class="soft small">{label.size}{#if later.includes(i.name)}, only in the Playtest{/if}</span></span>
           </button>
         </li>
       {:else}

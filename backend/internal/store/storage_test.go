@@ -93,7 +93,7 @@ func TestUnopenedBuildsGoOnlyWhenTheStorageIsFull(t *testing.T) {
 	oldest, old, visited, copied, recent := unopened(900), unopened(400), unopened(800), unopened(700), unopened(364)
 	// A stranger opening or copying a build counts as well.
 	stranger := OwnerOf(NewID())
-	if _, _, err := s.OpenPlan(t.Context(), stranger, visited); err != nil {
+	if _, _, err := s.OpenPlan(t.Context(), Caller{Owner: stranger}, visited); err != nil {
 		t.Fatal(err)
 	}
 	c, err := s.CopyPlan(t.Context(), stranger, copied, func(int) error { return nil })

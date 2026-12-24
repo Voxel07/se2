@@ -57,8 +57,11 @@
     else Object.assign(b, removeOne($state.snapshot(b)))
   }
   function setCount(b: PlanBlock, n: number) {
-    if (n <= 0) remove(b.slug)
-    else b.count = n
+    if (n <= 0) return remove(b.slug)
+    // Thrusters are counted like this in a stationary build. Their directions must not add up to more.
+    let next = $state.snapshot(b)
+    while (next.count > n) next = removeOne(next)
+    Object.assign(b, next, { count: n })
   }
   function setDir(b: PlanBlock, d: Direction, n: number) {
     Object.assign(b, setDirection($state.snapshot(b), d, n))
@@ -72,6 +75,7 @@
     shown = 60
   })
 
+  const stationary = $derived(data.settings.stationary)
   const planned = $derived(lines.reduce((n, l) => n + l.block.count, 0))
 </script>
 
@@ -110,6 +114,7 @@
     <div class="row spread"><h2>Planned blocks</h2>
       {#if lines.length}<span class="soft small">{num(planned)} {planned === 1 ? 'block' : 'blocks'}, {num(lines.reduce((n, l) => n + l.block.count * (l.entry.data.pcu ?? 0), 0))} PCU</span>{/if}
     </div>
+    <label class="check"><input type="checkbox" bind:checked={data.settings.stationary} /><span>Stationary <span class="soft small">Never flies, so thrust, lift and flight time are left out.</span></span></label>
     {#each groups as [name, group] (name)}
       <div>
         <h3 class="soft">{name}</h3>
@@ -120,14 +125,14 @@
                 <Icon {entry} />
                 <span class="grow name"><span>{entry.name}</span><span class="soft small">{mass(unitMass(entry))} each</span></span>
                 <span class="n total">{mass(unitMass(entry) * block.count)}</span>
-                {#if entry.data.thruster || readonly}
+                {#if (entry.data.thruster && !stationary) || readonly}
                   <span class="n qty">× {num(block.count)}</span>
                 {:else}
                   <Stepper label="Number of {entry.name}" value={block.count} onchange={(n) => setCount(block, n)} />
                 {/if}
                 {#if !readonly}<button type="button" class="plain x" onclick={() => removeAll(block, entry.name)} aria-label="Remove {entry.name}">✕</button>{/if}
               </div>
-              {#if entry.data.thruster}
+              {#if entry.data.thruster && !stationary}
                 <div class="dirs">
                   {#each DIRECTIONS as d (d)}
                     <div class="dir"><span class="soft small">{d}</span>

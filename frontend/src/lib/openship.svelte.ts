@@ -1,7 +1,8 @@
 import { api, ApiError } from './api.ts'
 import { emptyPlan } from './calc.ts'
 import type { Ship } from './edit.ts'
-import { local } from './local.ts'
+import { deliver } from './deliver.ts'
+import { baseOf, local } from './local.ts'
 import { countBlocks, keepDirections, planBlocks, signature } from './shipstats.ts'
 import { app, notify } from './state.svelte.ts'
 import type { Plan, PlanData } from './types.ts'
@@ -47,6 +48,8 @@ class OpenShip {
   build = $state<string>()
   /** The UUID of the build that the ship on the screen was saved with or opened from. */
   stored = $state<string>()
+  /** It was saved with someone else's build, so it can only be looked at and copied. */
+  locked = $state(false)
   sharing = $state(false)
   private key?: string
   /** For browsers without room for a copy of the build. */
@@ -63,7 +66,7 @@ class OpenShip {
     this.name = name
     this.file = file && { file, info }
     this.build = this.stored = undefined
-    this.editing = false
+    this.editing = this.locked = false
     // Many files without a name of their own are called the same.
     this.key = file && (name === 'Imported ship' ? `${name} ${digest(signature(this.blocks()))}` : name)
     // A new ship gets its build when someone asks for it, not for every first try.
@@ -74,15 +77,17 @@ class OpenShip {
     this.open(ship, plan.name)
     this.file = { file }
     this.stored = plan.id
+    this.locked = !plan.mine
+    if (this.locked) return
     const copy = local.get(plan.id), data = (copy?.unsaved && copy.data) || plan.data
-    // If its blocks were changed by hand, or it is someone else's, the ship gets a build of its
-    // own, but only once there is something to put there.
-    if (plan.mine && signature(data.blocks) === signature(this.blocks())) this.take(plan.id, data)
+    // If its blocks were changed by hand, the ship gets a build of its own, but only once there
+    // is something to put there.
+    if (signature(data.blocks) === signature(this.blocks())) this.take(plan.id, data)
   }
   /** Saves the ship with its build. write makes the file. Returns the UUID of the build. */
   async keep(write: () => Promise<File>): Promise<string | undefined> {
     const { ship } = this
-    if (!ship) return
+    if (!ship || this.locked) return
     // This also finds out whether the build got other blocks by hand.
     this.put()
     const at = ship.last, id = this.build ?? (await this.share())
@@ -96,7 +101,7 @@ class OpenShip {
   close() {
     void this.flush()
     this.ship = this.file = this.build = this.stored = this.key = undefined
-    this.editing = false
+    this.editing = this.locked = false
   }
 
   private blocks = () => planBlocks(countBlocks(this.ship!), app.entries).blocks
@@ -107,7 +112,7 @@ class OpenShip {
   }
   private async ask(): Promise<string | undefined> {
     const { ship, key } = this
-    if (!ship) return
+    if (!ship || this.locked) return
     this.sharing = true
     try {
       const link = key ? links.get(key) : undefined, old = link && (await this.current(link.id))
@@ -169,7 +174,7 @@ class OpenShip {
     const blocks = keepDirections(this.blocks(), data.blocks)
     if (JSON.stringify(blocks) === JSON.stringify(data.blocks)) return
     this.take(id, { ...data, blocks })
-    local.put({ id, name: copy?.name ?? short(this.name), mine: true, updatedAt: copy?.updatedAt ?? new Date().toISOString(), data: this.data, unsaved: true })
+    local.put({ id, name: copy?.name ?? short(this.name), mine: true, updatedAt: copy?.updatedAt ?? new Date().toISOString(), data: this.data, unsaved: true, base: baseOf(copy) })
     this.later ??= setTimeout(() => void this.send(id), Math.max(0.5, app.me.saveSeconds) * 1000)
   }
   private send(id: string): Promise<void> {
@@ -179,8 +184,8 @@ class OpenShip {
     return (this.running = (this.running ?? Promise.resolve()).then(async () => {
       const copy = local.get(id), data = copy?.data ?? mine, sent = JSON.stringify(data)
       try {
-        const p = await api.savePlan(id, copy?.name ?? name, data), now = local.get(id)
-        if (!now || JSON.stringify(now.data) === sent) local.put({ ...p, data, mine: true })
+        const p = await (copy?.data ? deliver(copy) : api.savePlan(id, name, data)), now = local.get(id)
+        if (!now || JSON.stringify(now.data) === sent) local.put({ ...p, mine: true })
       } catch (e) {
         const code = e instanceof ApiError ? e.status : 0
         if (code === 404) {

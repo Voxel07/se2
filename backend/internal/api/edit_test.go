@@ -58,14 +58,14 @@ func TestEditBlueprint(t *testing.T) {
 	s := &Server{Log: slog.New(slog.DiscardHandler), Traffic: NewTraffic(nil, slog.New(slog.DiscardHandler), 0, false)}
 	srv := httptest.NewServer(s.Handler())
 	defer srv.Close()
-	var blocks []string
+	var blocks struct{ Names, Later []string }
 	res, err := http.Get(srv.URL + "/api/blueprints/blocks")
 	if err != nil {
 		t.Fatal(err)
 	}
 	json.NewDecoder(res.Body).Decode(&blocks)
 	res.Body.Close()
-	if !slices.Contains(blocks, "Cockpit 1.5 m") {
+	if !slices.Contains(blocks.Names, "Cockpit 1.5 m") || !slices.Contains(blocks.Names, "Cryo Pod 2.5 m") || !slices.Contains(blocks.Later, "Cryo Pod 2.5 m") {
 		t.Fatal(blocks)
 	}
 

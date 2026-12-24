@@ -80,6 +80,9 @@ ALTER TABLE plans ADD COLUMN IF NOT EXISTS blueprint_bytes INT UNSIGNED AS (COAL
 ALTER TABLE plans DROP INDEX IF EXISTS opened;
 ALTER TABLE plans ADD INDEX IF NOT EXISTS room (opened_at, bytes, blueprint_bytes);
 
+-- Its owner had it open while signed in. Then everyone who is signed in can change it.
+ALTER TABLE plans ADD COLUMN IF NOT EXISTS together BOOLEAN NOT NULL DEFAULT FALSE;
+
 -- What visitors would like to change in the catalog. An empty slug asks for a new entry.
 CREATE TABLE IF NOT EXISTS change_requests (
   id          CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY,

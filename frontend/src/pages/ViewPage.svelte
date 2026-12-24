@@ -14,6 +14,7 @@
   import BlueprintPicker from '../lib/ui/BlueprintPicker.svelte'
   import EditPanel from '../lib/ui/EditPanel.svelte'
   import IconButton from '../lib/ui/IconButton.svelte'
+  import Loader from '../lib/ui/Loader.svelte'
   import SaveShip from '../lib/ui/SaveShip.svelte'
   import SectionBar from '../lib/ui/SectionBar.svelte'
   import ViewCube from '../lib/ui/ViewCube.svelte'
@@ -30,10 +31,13 @@
   let cut = $state.raw<Cut>()
   let downloading = $state(false)
   let saving = $state(false)
+  let copying = $state(false)
   let saves = $state(0)
   let failed = $state(false)
   let picked = $state.raw<{ name: string; count: number }>()
   let models = $state({ done: 0, of: 0 })
+  /** Until the ship is there with its models. */
+  let loading = $state(true)
   let files = $state.raw<ModelFiles>({})
   let quality = $state(OWN)
   let full = $state(false)
@@ -94,9 +98,20 @@
     if (id && id !== open.stored) untrack(() => void fetchShip(id!))
   })
 
+  /** Makes a build of one's own from someone else's, and opens its ship. */
+  async function copy() {
+    copying = true
+    const from = open.stored!, p = await attempt(() => api.copyPlan(from))
+    copying = false
+    if (!p) return
+    notify('Saved to your builds.')
+    // Another ship may have been opened meanwhile.
+    if (open.stored === from) go(`/view/${p.id}`)
+  }
+
   /** Puts the ship into its build on the server. */
   async function save() {
-    if (saving || !ship || !scene || !count) return
+    if (saving || open.locked || !ship || !scene || !count) return
     saving = true
     const mine = ship, picture = scene.picture(), title = [...(name.trim() || 'Ship')].slice(0, 100).join('')
     const kept = await attempt(() => open.keep(async () => {
@@ -114,7 +129,7 @@
     if (editor && tally) untrack(() => open.changed())
   })
   async function stats() {
-    const id = open.build ?? (await open.share())
+    const id = open.locked ? open.stored : (open.build ?? (await open.share()))
     if (id) go(`/plan/${id}`)
   }
 
@@ -139,6 +154,7 @@
     picked = b ? { name: ship!.kinds[b[0]], count: tally.get(ship!.kinds[b[0]])! } : undefined
   }
   function edit() {
+    if (open.locked) return
     picked = undefined
     scene!.select()
     editor = new Editor(ship!, scene!)
@@ -147,7 +163,11 @@
 
   async function load(s: Ship3D) {
     fps = 0
+    loading = true
+    const wanted = quality
     const broken = await s.loadModels(addresses(files, quality), farAway(files, quality), (done, of) => (models = { done, of }))
+    // Another quality may have been chosen meanwhile, or another ship opened.
+    if (scene === s && quality === wanted) loading = false
     if (broken.length) notify(`These models could not be read: ${broken.join(', ')}`, true)
   }
 
@@ -182,6 +202,7 @@
       mine.cut = undefined
       scene = editor = picked = cut = undefined
       failed = downloading = false
+      loading = true
       models = { done: 0, of: 0 }
       fps = 0
     }
@@ -216,19 +237,21 @@
             <span>{num(count)} {count === 1 ? 'block' : 'blocks'}</span>
             {#if pcu.pcu}<span title={pcu.unknown ? `The PCU of ${num(pcu.unknown)} blocks are not known` : undefined}>{pcu.unknown ? 'at least ' : ''}{num(pcu.pcu)} PCU</span>{/if}
             <!-- Not as an alert, which would lie over the buttons. -->
-            <span role="status">{saving ? 'Saving…' : saved ? 'Saved' : ''}</span>
-            {#if models.done < models.of}<span title="Loading models">Models {models.done} of {models.of}</span>
-            {:else if fps}<span aria-hidden="true">{num(Math.round(fps))} fps</span>{/if}
+            <span role="status">{saving ? 'Saving…' : saved && !open.locked ? 'Saved' : ''}</span>
           </p>
         {/if}
       </div>
       {#if ship}
         <div class="row tools">
           <IconButton icon="open" label="Open another" onclick={close} />
-          <IconButton icon="save" label="Save" keys="Ctrl+S" more="Keeps the ship on the server with its build" class={editor ? 'primary' : ''} onclick={save} disabled={!scene || !count || saving} />
-          <!-- Takes the place of Edit. A double click there must not save the ship. -->
-          {#if editor}<IconButton icon="download" label="Download" more="A zip file for the game's folder" onclick={() => (downloading = true)} disabled={!editor.count} />{/if}
-          {#if !editor && ship.main}<IconButton icon="edit" label="Edit" class="primary" onclick={edit} disabled={!scene} />{/if}
+          {#if open.locked}
+            <button type="button" class="primary" onclick={copy} disabled={copying}>Save a copy</button>
+          {:else}
+            <IconButton icon="save" label="Save" keys="Ctrl+S" more="Keeps the ship on the server with its build" class={editor ? 'primary' : ''} onclick={save} disabled={!scene || !count || saving} />
+            <!-- Takes the place of Edit. A double click there must not save the ship. -->
+            {#if editor}<IconButton icon="download" label="Download" more="A zip file for the game's folder" onclick={() => (downloading = true)} disabled={!editor.count} />{/if}
+            {#if !editor && ship.main}<IconButton icon="edit" label="Edit" class="primary" onclick={edit} disabled={!scene} />{/if}
+          {/if}
         </div>
       {/if}
     </div>
@@ -244,6 +267,7 @@
         <IconButton icon="sectionView" label="Section view" keys="C" onclick={() => section?.toggle()} disabled={!scene || (!count && !cut)} aria-pressed={!!cut} />
         <IconButton icon="resetView" label="Reset view" keys="F6" onclick={() => scene?.reset()} disabled={!scene} />
         <IconButton icon="stats" label="Stats" more="Weight, thrust, flight time and parts on the Builds page" onclick={stats} disabled={!count || open.sharing} />
+        {#if open.locked}<p class="small soft">Made in another browser. Save a copy to change it.</p>{/if}
         {#if editor}
           <!-- Last, so that the others stay where they are. -->
           <IconButton icon="undo" label="Undo" keys="Ctrl+Z" onclick={() => editor!.undo()} disabled={!editor.canUndo} />
@@ -254,7 +278,7 @@
   </div>
 
   {#if !ship && id}
-    <p class="soft" role="status">Opening the ship…</p>
+    <div class="panel"><Loader text="Opening the ship…" /></div>
   {:else if !ship}
     {#if stored.length}
       <section class="panel stack">
@@ -281,11 +305,15 @@
             <!-- svelte-ignore a11y_no_interactive_element_to_noninteractive_role -->
             <canvas {@attach draw} class={{ pointing: editor }} tabindex="0" role="application" aria-label="3D view of {name}. Shift and the arrow keys turn it, plus and minus zoom, Home resets."></canvas>
             {#if failed}<p class="cover">This browser cannot show 3D graphics.</p>
-            {:else if !scene}<p class="cover soft" role="status">Drawing the ship…</p>{/if}
+            {:else if loading}
+              <!-- The ship can be turned meanwhile. -->
+              <div class="cover"><div class="wait"><Loader text={models.of ? 'Loading models…' : 'Drawing the ship…'} {...models} /></div></div>
+            {/if}
             {#if scene}
               <SectionBar bind:this={section} bind:cut {scene} {editor} {count} />
               <ViewCube {scene} />
             {/if}
+            {#if fps && !loading}<p class={['fps small soft', { below: cut }]} aria-hidden="true">{num(Math.round(fps))} fps</p>{/if}
             <div class="screen"><IconButton icon={full ? 'fullscreenExit' : 'fullscreen'} label={full ? 'Leave full screen' : 'Full screen'} onclick={() => fill(!full)} /></div>
             <p class="picked small" role="status">
               {#if editor?.status}<b>{editor.status}</b>
@@ -330,8 +358,12 @@
   .full .editing > :global(section) { overflow-y: auto; }
   .frame { position: fixed; z-index: 11; pointer-events: none; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
   .frame.touching { border-style: dashed; }
+  .fps { position: absolute; left: 10px; top: 10px; padding: 2px 8px; border-radius: 6px; background: color-mix(in srgb, var(--panel) 80%, transparent); font-variant-numeric: tabular-nums; pointer-events: none; }
+  /* Under the controls of the section. */
+  .fps.below { top: 60px; }
   .screen { position: absolute; right: 10px; top: 10px; }
   .cover { position: absolute; inset: 0; display: grid; place-items: center; margin: auto; pointer-events: none; }
+  .wait { border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--panel) 88%, transparent); }
   .picked { position: absolute; left: 10px; bottom: 10px; max-width: calc(100% - 20px); padding: 6px 12px; border-radius: 8px; background: var(--raised); border: 1px solid var(--line); pointer-events: none; }
   .bars { gap: 10px; }
   .full .bars { gap: 6px; }
@@ -352,8 +384,8 @@
   }
   @media (max-width: 560px) {
     /* Always two lines, so that the ship does not jump when "Saved" comes and goes. */
+    .fps.below { top: 88px; }
     .stats { flex-wrap: wrap; align-content: start; gap: 0 6px; line-height: 1.4; min-height: 2.8em; }
-    .stats span[aria-hidden] { display: none; }
   }
   .picked:empty, .picked:not(:has(b)) { display: none; }
   @media (max-width: 860px) {

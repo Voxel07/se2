@@ -5,6 +5,38 @@ are sorted by the day they reached `main`.
 
 ## Unreleased
 
+## 24-12-2026
+
+### Added
+
+- A sign with a progress bar shows that a ship is being read, drawn or its models are loading.
+- The editor can place ten more blocks: Atmospheric Thruster 5 m and 10 m, Conveyor Sorter 0.5 m and 1.5 m, Fabricator 10 m,
+  Flight Seat 1.5 m, Grinder 4 m, Welder 4 m, and Cryo Pod 2.5 m and Conveyor Adaptor Short 1.5 m. The last two are only in
+  the Playtest, and the editor says so.
+- Models with more detail for these ten blocks, Fighter Cockpit 3 m and Trade Terminal 2.5 m.
+- **Stationary builds.** Tick *Stationary* on the Build tab, or *It is stationary* in the warning about lift. Thrust, lift and
+  flight times go away, and the build shows how much power it makes and uses and how long it runs instead.
+- **Build blocks** on the Parts tab: pick what you want to build next and see which parts to take along, and which of them are
+  not collected yet. *Mark as built* keeps track of what stands.
+- **Work on a build together.** Once you opened your build while signed in, everyone else who is signed in can change it, too.
+  Whoever has it open sees the changes of the others within a few seconds.
+- Delete several builds at once: tick them on the Builds page. Administrators can do the same under *All builds*.
+
+### Changed
+
+- Only the creator of a build can edit its ship in the 3D view. Everyone else sees it and presses *Save a copy* to get one
+  of their own to change.
+- The frames per second are at the top left of the 3D view.
+- *3D view* in the menu opens the ship of the build you are looking at. The second button of that name is gone.
+
+### Fixed
+
+- A build without thrusters no longer shows power for thrusters that were only suggested.
+
+### When you update
+
+- The database gets a new column by itself at the first start.
+
 ## 23-12-2026
 
 ### Added

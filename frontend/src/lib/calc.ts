@@ -21,6 +21,7 @@ export const TOP_SPEED = 300
 export const THRUSTER_CLASSES = ['Atmospheric', 'Hydrogen', 'Ion']
 
 export const defaultSettings = (): PlanSettings => ({
+  stationary: false,
   gravity: 1,
   atmosphere: 1,
   cargoPct: 100,
@@ -38,7 +39,7 @@ export const defaultSettings = (): PlanSettings => ({
   targetMinutes: 30,
 })
 
-export const emptyPlan = (): PlanData => ({ blocks: [], have: {}, fuel: {}, settings: defaultSettings() })
+export const emptyPlan = (): PlanData => ({ blocks: [], have: {}, built: {}, fuel: {}, settings: defaultSettings() })
 
 /** Fills in anything an older or hand-made plan is missing. */
 export function normalizePlan(d: Partial<PlanData> | undefined): PlanData {
@@ -48,6 +49,7 @@ export function normalizePlan(d: Partial<PlanData> | undefined): PlanData {
   return {
     blocks: (d?.blocks ?? []).filter((b) => b && typeof b.slug === 'string' && b.count > 0),
     have: { ...d?.have },
+    built: { ...d?.built },
     fuel: { ...d?.fuel },
     settings: { ...defaultSettings(), ...settings },
   }
@@ -73,7 +75,7 @@ function weightOfParts(e: Entry, catalog: Catalog): number {
 }
 
 /** Also gives the fuel as lines, so that it can be counted like blocks. */
-export function resolve(plan: PlanData, catalog: Catalog): { lines: Line[]; missing: PlanBlock[]; fuel: Line[] } {
+export function resolve(plan: Omit<PlanData, 'built'>, catalog: Catalog): { lines: Line[]; missing: PlanBlock[]; fuel: Line[] } {
   const lines: Line[] = []
   const missing: PlanBlock[] = []
   for (const block of plan.blocks) {
@@ -243,6 +245,44 @@ export function byProducer(list: Part[], catalog: Catalog): PartGroup[] {
   return [...groups.values()].sort((a, b) => (rank(a) === rank(b) ? a.places.join().localeCompare(b.places.join()) : rank(a) - rank(b)))
 }
 
+// --- building ---
+
+/** Parts that were collected and blocks that stand, by slug. */
+export interface Progress { have: Record<string, number>; built: Record<string, number> }
+
+/** These blocks with other counts, by slug. None of them can be more than the build has. */
+const some = (lines: Line[], counts: Record<string, number>): Line[] =>
+  lines.flatMap((l) => {
+    const count = clamp(counts[l.entry.slug] ?? 0, 0, l.block.count)
+    return count > 0 ? [{ ...l, block: { slug: l.block.slug, count } }] : []
+  })
+
+/** How many of a block still have to be built. */
+export const unbuilt = (l: Line, built: Record<string, number>) => Math.max(0, l.block.count - (built[l.entry.slug] ?? 0))
+
+/**
+ * The parts to take along for the picked blocks. `have` is what was collected and is not
+ * in a block yet, `missing` what still has to be made.
+ */
+export function partsToTake(lines: Line[], plan: Progress, picked: Record<string, number>, optional: boolean, catalog: Catalog): { lines: Line[]; parts: Part[] } {
+  const used = new Map(parts(some(lines, plan.built), {}, optional, catalog).map((p) => [p.slug, p.need]))
+  const left = Object.fromEntries(Object.entries(plan.have).map(([slug, n]) => [slug, Math.max(0, n - (used.get(slug) ?? 0))]))
+  const next = some(lines, Object.fromEntries(lines.map((l) => [l.entry.slug, Math.min(picked[l.entry.slug] ?? 0, unbuilt(l, plan.built))])))
+  return { lines: next, parts: parts(next, left, optional, catalog) }
+}
+
+/** Counts the picked blocks as built. Whatever is in a block was collected, so the checklist follows. */
+export function build(lines: Line[], plan: Progress, picked: Record<string, number>, optional: boolean, catalog: Catalog): Progress {
+  const built = { ...plan.built }
+  for (const l of lines) {
+    const n = Math.min(picked[l.entry.slug] ?? 0, unbuilt(l, plan.built))
+    if (n > 0) built[l.entry.slug] = (built[l.entry.slug] ?? 0) + n
+  }
+  const have = { ...plan.have }
+  for (const p of parts(some(lines, built), {}, optional, catalog)) have[p.slug] = Math.max(have[p.slug] ?? 0, p.need)
+  return { have, built }
+}
+
 export interface FirstPick {
   entry: Entry
   blocks: number
@@ -263,6 +303,15 @@ export function firstParts(lines: Line[], catalog: Catalog): FirstPick[] {
     const name = catalog.get(item)?.name ?? list.find((c) => c.item === item)?.name ?? item.replaceAll('_', ' ')
     return [{ entry, blocks: block.count, item, name, count: entry.data.first?.count ?? 1, guessed: !entry.data.first }]
   })
+}
+
+/** How many of each part it takes to place all of these, the most needed first. */
+export const firstTotals = (first: FirstPick[]) =>
+  [...Map.groupBy(first, (f) => f.item)].map(([item, fs]) => ({ item, name: fs[0].name, n: fs.reduce((n, f) => n + f.count * f.blocks, 0) })).sort((a, b) => b.n - a.n)
+
+/** Takes back one change of counts, from `before` to `after`, and leaves alone what was entered since. */
+export function revert(now: Record<string, number>, before: Record<string, number>, after: Record<string, number>): Record<string, number> {
+  return Object.fromEntries([...new Set([...Object.keys(before), ...Object.keys(now)])].map((s) => [s, (now[s] ?? 0) === (after[s] ?? 0) ? (before[s] ?? 0) : now[s]]))
 }
 
 export interface RawMaterial {
@@ -1005,11 +1054,20 @@ export interface Estimate {
   assumed?: Recommendation
 }
 
+/** Whether there is nothing to say about flying: the build is stationary or has no thrusters yet. */
+export const grounded = (lines: Line[], s: PlanSettings) => s.stationary || !lines.some((l) => l.entry.data.thruster && l.block.count > 0)
+
 /**
  * Flight times for the build. Without any upward thrust there is nothing to
  * calculate with, so the lightest suggested thrusters stand in for the missing ones.
+ * A build without any thrusters may never fly, so nothing is made up for it: hovering
+ * then only has the other blocks to supply.
  */
 export function estimate(lines: Line[], catalog: Catalog, s: PlanSettings): Estimate {
+  if (grounded(lines, s)) {
+    const still = lines.filter((l) => !l.entry.data.thruster)
+    return { flight: flight(still, weight(still, s.cargoPct).loaded, s), lines: still }
+  }
   const now = flight(lines, weight(lines, s.cargoPct).loaded, s)
   if (s.gravity <= 0 || now.hoverThrottle !== Infinity) return { flight: now, lines }
   const best = s.thrusterClasses

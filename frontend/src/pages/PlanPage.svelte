@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte'
-  import { api, ApiError } from '../lib/api.ts'
+  import { api, ApiError, type OpenedPlan } from '../lib/api.ts'
   import { normalizePlan } from '../lib/calc.ts'
+  import { outdated, versionOf } from '../lib/deliver.ts'
   import { ago } from '../lib/format.ts'
   import { local, type LocalBuild } from '../lib/local.ts'
+  import { merge as join, type Version } from '../lib/merge.ts'
   import { app, attempt, copyText, go, leaving, notify } from '../lib/state.svelte.ts'
   import { DIRECTIONS, type PlanBlock, type PlanData } from '../lib/types.ts'
   import Dialog from '../lib/ui/Dialog.svelte'
@@ -12,10 +14,16 @@
 
   let { id }: { id: string } = $props()
 
+  /** How often a build that is shared among signed-in people is looked at for changes. */
+  const LOOK_SECONDS = 3
+
   let planId = $state(untrack(() => id))
   let name = $state('')
   let data = $state<PlanData>()
   let mine = $state(true)
+  /** Also true for someone else's build that signed-in people share, if somebody is signed in here. */
+  let editable = $state(true)
+  let together = $state(false)
   let updatedAt = $state('')
   /** Whether a ship was saved with it. */
   let ship = $state(false)
@@ -28,6 +36,8 @@
 
   /** What the server has. Empty when another tab has sent something else since. */
   let saved = ''
+  /** The version from updatedAt, as text. It tells what was changed here from what others changed. */
+  let base = ''
   /** What another tab changed and is about to send, so that this one does not send it too. */
   let theirs = ''
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -47,17 +57,19 @@
       }
       name = p.name
       mine = p.mine
+      editable = p.editable
+      together = !!p.together
       ship = !!p.blueprint
       updatedAt = p.updatedAt
       data = normalizePlan(p.data)
-      saved = current()
+      saved = base = current()
       const copy = local.get(planId)
-      if (mine && copy?.data && (copy.unsaved || Date.parse(copy.updatedAt) > Date.parse(p.updatedAt))) {
+      if (editable && copy?.data && (copy.unsaved || Date.parse(copy.updatedAt) > Date.parse(p.updatedAt))) {
         // The page was closed before the server got the last changes, or another tab saved
         // while this one was loading.
-        name = copy.name
-        data = normalizePlan(copy.data)
-        updatedAt = copy.updatedAt
+        ;({ name, data } = copy.unsaved && copy.base ? join(versionOf(copy.base), versionOf(copy), versionOf(p)) : versionOf(copy))
+      } else if (copy?.unsaved && together) {
+        // Kept until someone signs in again.
       } else inBrowser = local.put({ ...p, data: p.data })
     } catch (e) {
       kept = local.get(planId)
@@ -67,7 +79,7 @@
   load()
 
   function unsaved() {
-    if (!mine || !data) return false
+    if (!editable || !data) return false
     const now = current()
     return now !== saved && now !== theirs
   }
@@ -75,21 +87,24 @@
   /** Edits go into local storage at once and to the server every few seconds. */
   function store(pending: boolean) {
     const { name, data } = JSON.parse(current()) as { name: string; data: PlanData }
-    inBrowser = local.put({ id: planId, name, mine: true, updatedAt, data, unsaved: pending })
+    inBrowser = local.put({ id: planId, name, mine, updatedAt, data, unsaved: pending, base: pending && base ? (JSON.parse(base) as Version) : undefined })
   }
   function schedule() {
-    if (!gone) timer ??= setTimeout(save, Math.max(0.5, app.me.saveSeconds) * 1000)
+    // Others are waiting to see it.
+    const seconds = together ? Math.min(1, app.me.saveSeconds) : app.me.saveSeconds
+    if (!gone) timer ??= setTimeout(save, Math.max(0.5, seconds) * 1000)
   }
 
   /** Shows what another tab of this browser did to the build. The tab that made the change sends it. */
   function follow() {
     // Without room in the browser, the copy there is older than what this tab shows.
-    if (!mine || !data || !inBrowser) return
+    if (!editable || !data || !inBrowser) return
     const copy = local.get(planId)
     if (!copy?.data) return
     updatedAt = copy.updatedAt
     const next = { name: copy.name, data: normalizePlan(copy.data) }
     const now = JSON.stringify(next)
+    base = !copy.unsaved ? now : copy.base ? JSON.stringify(versionOf(copy.base)) : ''
     if (now !== current()) ({ name, data } = next)
     else if (copy.unsaved) return
     clearTimeout(takeOver)
@@ -115,19 +130,67 @@
     status = 'saving'
     const body = JSON.parse(next) as { name: string; data: PlanData }
     try {
-      updatedAt = (await api.savePlan(planId, body.name, body.data)).updatedAt
-      saved = next
+      updatedAt = (await api.savePlan(planId, body.name, body.data, base ? updatedAt : undefined)).updatedAt
+      saved = base = next
       const more = unsaved()
       store(more)
       status = more ? 'waiting' : 'saved'
       if (more) schedule()
     } catch (e) {
+      if (outdated(e)) {
+        const p = await api.plan(planId).catch(() => undefined)
+        if (p) return receive(p)
+      }
       status = 'error'
       if (!failedBefore) notify(`Not saved: ${(e as Error).message}`, true)
       const code = e instanceof ApiError ? e.status : 0
-      if (!code || code === 429 || code >= 500) schedule()
+      if (!code || code === 412 || code === 429 || code >= 500) schedule()
     }
   }
+  /** Takes over what someone else saved, and keeps what was changed here since. */
+  function receive(p: OpenedPlan) {
+    ship = !!p.blueprint
+    together = !!p.together
+    // The login has ended. The browser's copy still has what was not sent.
+    if (!p.editable) return void (editable = false)
+    const news = versionOf(p), now = JSON.parse(current()) as Version
+    const next = base ? join(JSON.parse(base) as Version, now, news) : now
+    saved = base = JSON.stringify(news)
+    theirs = ''
+    updatedAt = p.updatedAt
+    // What did not change is left alone, also a name that is being typed.
+    if (next.name !== now.name) name = next.name
+    if (JSON.stringify(next.data) !== JSON.stringify(now.data)) data = next.data
+    const more = unsaved()
+    store(more)
+    status = more ? 'waiting' : 'saved'
+    if (more) schedule()
+  }
+  let looking = false
+  /** Asks for changes of others. */
+  async function look() {
+    if (!together || !editable || !data || document.hidden || running || looking) return
+    looking = true
+    const at = updatedAt
+    try {
+      const p = await api.newerPlan(planId, at)
+      if (p && !gone && !running && at === updatedAt) receive(p)
+    } catch (e) {
+      if (!gone && e instanceof ApiError && e.status === 404) {
+        kept = local.get(planId)
+        editable = false
+        problem = 'missing'
+      }
+    } finally {
+      looking = false
+    }
+  }
+  $effect(() => {
+    if (!together || !editable) return
+    const every = setInterval(look, LOOK_SECONDS * 1000)
+    return () => clearInterval(every)
+  })
+
   /** Sends everything, also edits made while a request was under way. */
   async function flush() {
     if (running) await running
@@ -155,6 +218,10 @@
     return () => {
       if (app.actions === actions) app.actions = undefined
     }
+  })
+  $effect(() => {
+    app.ship = ship ? planId : undefined
+    return () => (app.ship = undefined)
   })
   let gone = false
   onDestroy(() => {
@@ -202,11 +269,10 @@
 
 <svelte:window onbeforeunload={leave} onpagehide={flush} onstorage={(e) => local.changed(e, planId) && follow()} />
 <!-- A tab the browser put to sleep may have missed changes. -->
-<svelte:document onvisibilitychange={() => (document.hidden ? void flush() : follow())} />
+<svelte:document onvisibilitychange={() => { if (document.hidden) void flush(); else { follow(); void look() } }} />
 
 {#snippet actions()}
   {#if data && !problem}
-    {#if ship}<a class="button" href="/view/{planId}">3D view</a>{/if}
     {#if mine}<button type="button" onclick={() => (dialog = 'import')}>Import</button>{/if}
     <button type="button" onclick={() => { void flush(); dialog = 'share' }}>Share</button>
   {/if}
@@ -225,25 +291,27 @@
     {/if}
   </div>
 {:else if data}
-  {#if mine}
+  {#if editable}
     <div class="row head">
       <span class="name"><span aria-hidden="true">{name || ' '}</span><input class="title" size="1" bind:value={name} maxlength="120" aria-label="Name of the build" /></span>
-      <span class="small {status === 'error' ? 'bad' : 'soft'}" role="status" title="Changes are sent to the server every {app.me.saveSeconds} seconds and when you leave the build.">{status === 'saving' ? 'Saving…' : status === 'error' ? 'Not on the server yet' : status === 'saved' ? 'Saved' : inBrowser ? 'Saved in this browser' : 'Not saved yet'}</span>
+      <span class="small {status === 'error' ? 'bad' : 'soft'}" role="status" title={together ? undefined : `Changes are sent to the server every ${app.me.saveSeconds} seconds and when you leave the build.`}>{status === 'saving' ? 'Saving…' : status === 'error' ? 'Not on the server yet' : status === 'saved' ? 'Saved' : inBrowser ? 'Saved in this browser' : 'Not saved yet'}</span>
       {#if status === 'error'}<button type="button" onclick={save}>Try again</button>{/if}
+      {#if together}<span class="small soft">Shared with everyone who is signed in. You see each other's changes.</span>{/if}
+      {#if !mine}<button type="button" onclick={copy}>Save a copy</button>{/if}
     </div>
   {:else}
     <div class="row spread">
-      <div class="grow opened"><h1>{name}</h1><p class="soft small">Made in another browser, changed {ago(updatedAt)}. You can try other settings here; nothing is saved.</p></div>
+      <div class="grow opened"><h1>{name}</h1><p class="soft small">Made in another browser, changed {ago(updatedAt)}. You can try other settings here; nothing is saved.{#if together && app.me.login}{' '}<a href="/admin">Sign in</a> to change it together with its owner.{/if}</p></div>
       <button type="button" class="primary" onclick={copy}>Save a copy</button>
     </div>
   {/if}
-  <Planner bind:data readonly={!mine} />
+  <Planner bind:data readonly={!editable} />
 
   {#if dialog === 'import'}<ImportDialog action="Add to this build" into={{ blocks: data.blocks.length > 0, ship }} onclose={() => (dialog = undefined)} onimport={merge} />
   {:else if dialog === 'share'}
     <Dialog title="Share this build" onclose={() => (dialog = undefined)}>
       <div class="stack">
-        <p>Anyone with this UUID can open the build, see later changes and save their own copy. Only the browser that made it can change it.</p>
+        <p>Anyone with this UUID can open the build, see later changes and save their own copy. {together ? 'Everyone who is signed in can change it, too.' : 'Only the browser that made it can change it.'}</p>
         {#each [['UUID', planId], ['Link', url]] as [label, text] (label)}
           <div class="row"><label class="field grow"><span>{label}</span><input readonly value={text} onfocus={(e) => e.currentTarget.select()} /></label><button type="button" class="copy" onclick={() => copyText(text, `${label} copied.`)}>Copy {label === 'UUID' ? label : 'link'}</button></div>
         {/each}

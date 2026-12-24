@@ -31,7 +31,7 @@
     return [
       ...row('Blocks', 'count', num, false),
       ...row('Their weight', 'mass', mass, false),
-      ...row('Empty ship', 'empty', mass, false),
+      ...row('Empty weight', 'empty', mass, false),
       ...(isStorage(u) ? row('Stored', 'strength', (n) => amount(u.group, n), true) : row('Max lift', 'lift', mass, true)),
       ...row('Hover time', 'hover', duration, true),
       ...row('Flight time', 'flight', duration, true),

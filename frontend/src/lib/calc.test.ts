@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import {
-  G, applyPicks, applyUpgrade, assigned, byProducer, cargoShare, cheapestMix, defaultSettings, efficiency, endurance, estimate, firstParts, flight, idleThrusters, isGenerator, maxLoad, mismatched, motion, normalizePlan, parts,
-  rawMaterials, fuels, recharge, recommend, removeOne, powerUsers, resolve, sameThrusters, setDirection, storageOptions, switchThrusters, takeBack, thrustByDirection, tilts, unitMass, upgrades, weight, type Line,
+  G, applyPicks, applyUpgrade, assigned, build, byProducer, cargoShare, cheapestMix, defaultSettings, efficiency, endurance, estimate, firstParts, flight, idleThrusters, isGenerator, maxLoad, mismatched, motion, normalizePlan, parts, partsToTake,
+  rawMaterials, fuels, recharge, recommend, removeOne, powerUsers, resolve, revert, sameThrusters, setDirection, storageOptions, switchThrusters, takeBack, thrustByDirection, tilts, unitMass, upgrades, weight, type Line,
 } from './calc.ts'
 import { fromUnit, splitSize, toUnit } from './format.ts'
 import type { Catalog, Entry, EntryData, PlanBlock, PlanData, PlanSettings } from './types.ts'
@@ -56,6 +56,23 @@ describe('parts', () => {
   test('sums components with and without optional parts', () => {
     expect(parts(lines, {}, true, catalog).map((p) => [p.slug, p.need])).toEqual([['plate', 16], ['motor', 1]])
     expect(parts(lines, {}, false, catalog)[0].need).toBe(10)
+  })
+  test('parts to take along come from what is not in a block yet', () => {
+    // Built: one hull with 7 plates. 9 were collected, so 2 are left.
+    const plan = { have: { plate: 9 }, built: { hull: 1 } }
+    const next = partsToTake(lines, plan, { hull: 5, cargo: 1 }, true, catalog)
+    expect(next.lines.map((l) => [l.entry.slug, l.block.count])).toEqual([['hull', 1], ['cargo', 1]])
+    expect(next.parts).toMatchObject([{ slug: 'plate', need: 9, have: 2, missing: 7 }, { slug: 'motor', need: 1, have: 0, missing: 1 }])
+  })
+  test('what is built counts as collected, and can be taken back', () => {
+    const plan = { have: { plate: 9 }, built: { hull: 1 } }
+    const after = build(lines, plan, { hull: 5, cargo: 1 }, true, catalog)
+    expect(after).toEqual({ built: { hull: 2, cargo: 1 }, have: { plate: 16, motor: 1 } })
+    expect(partsToTake(lines, after, { hull: 1 }, true, catalog).parts).toEqual([])
+    // Someone entered a second motor meanwhile. That stays.
+    expect(revert({ ...after.have, motor: 2 }, plan.have, after.have)).toEqual({ plate: 9, motor: 2 })
+    // More than needed is not lost.
+    expect(build(lines, { have: { plate: 50 }, built: {} }, { hull: 1 }, true, catalog).have.plate).toBe(50)
   })
   test('tracks what is already there and ignores surplus', () => {
     const [plate, motor] = parts(lines, { plate: 6, motor: 99 }, true, catalog)
@@ -316,13 +333,27 @@ describe('flight time', () => {
     expect(e.peak.draw).toBeGreaterThanOrEqual(Math.max(e.lift.draw, e.cruise.draw))
   })
   test('without upward thrusters the suggested ones stand in', () => {
-    const lines = linesOf({ slug: 'hull', count: 1 }, { slug: 'battery', count: 1 })
+    const lines = linesOf({ slug: 'hull', count: 1 }, { slug: 'battery', count: 1 }, { slug: 'atmo-s', count: 1, dirs: { forward: 1 } })
     const e = estimate(lines, catalog, settings())
     expect(e.assumed!.picks.length).toBeGreaterThan(0)
     expect(e.flight.canHover).toBe(true)
     expect(e.flight.hoverSeconds).toBeGreaterThan(60)
     expect(estimate(linesOf(up('atmo-s', 1), { slug: 'hull', count: 9 }), catalog, settings()).assumed).toBeUndefined()
     expect(estimate(lines, catalog, settings({ thrusterClasses: ['Ion'] })).assumed).toBeUndefined()
+  })
+  test('without any thrusters only the other blocks use power', () => {
+    const lines = linesOf({ slug: 'hull', count: 1 }, { slug: 'battery', count: 1 }, { slug: 'refinery', count: 2 })
+    const e = estimate(lines, catalog, settings({ otherLoadPct: 100 }))
+    expect(e.assumed).toBeUndefined()
+    // 100 kWh for 2 refineries of 50 kW.
+    for (const m of ['hover', 'cruise', 'lift', 'peak'] as const) expect(e.flight.supplies[0][m]).toMatchObject({ draw: 100, seconds: 3600 })
+  })
+  test('thrusters on a stationary build use nothing', () => {
+    const lines = linesOf(up('atmo-l', 4), up('hydro-l', 1), { slug: 'battery', count: 1 }, { slug: 'refinery', count: 2 })
+    const f = estimate(lines, catalog, settings({ otherLoadPct: 100, stationary: true })).flight
+    expect(f.supplies[0].peak.draw).toBe(100)
+    expect(f.supplies[1].peak.draw).toBe(0)
+    expect(estimate(lines, catalog, settings({ otherLoadPct: 100 })).flight.supplies[0].peak.draw).toBe(500)
   })
   test('hydrogen runs from tanks', () => {
     const f = flight(linesOf({ slug: 'tank', count: 2 }, up('hydro-l', 1)), 1000, settings())
