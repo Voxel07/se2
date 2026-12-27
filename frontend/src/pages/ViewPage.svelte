@@ -14,6 +14,7 @@
   import BlueprintPicker from '../lib/ui/BlueprintPicker.svelte'
   import EditPanel from '../lib/ui/EditPanel.svelte'
   import IconButton from '../lib/ui/IconButton.svelte'
+  import Keys from '../lib/ui/Keys.svelte'
   import Loader from '../lib/ui/Loader.svelte'
   import SaveShip from '../lib/ui/SaveShip.svelte'
   import SectionBar from '../lib/ui/SectionBar.svelte'
@@ -42,6 +43,7 @@
   let quality = $state(OWN)
   let full = $state(false)
   let fps = $state(0)
+  let keys = $state(false)
 
   /** This browser's builds that have a ship, for the page without one. */
   let stored = $state.raw<PlanSummary[]>([])
@@ -315,10 +317,16 @@
             {/if}
             {#if fps && !loading}<p class={['fps small soft', { below: cut }]} aria-hidden="true">{num(Math.round(fps))} fps</p>{/if}
             <div class="screen"><IconButton icon={full ? 'fullscreenExit' : 'fullscreen'} label={full ? 'Leave full screen' : 'Full screen'} onclick={() => fill(!full)} /></div>
-            <p class="picked small" role="status">
-              {#if editor?.status}<b>{editor.status}</b>
-              {:else if picked}<b>{picked.name || 'Unknown block'}</b> <span class="soft">{num(picked.count)} in this ship</span>{/if}
-            </p>
+            <div class="foot">
+              <div class="line">
+                <p class="picked small" role="status">
+                  {#if editor?.status}<b>{editor.status}</b>
+                  {:else if picked}<b>{picked.name || 'Unknown block'}</b> <span class="soft">{num(picked.count)} in this ship</span>{/if}
+                </p>
+                {#if editor && !keys}<IconButton icon="keys" label="Show the keys" onclick={() => { keys = true; scene?.focus() }} />{/if}
+              </div>
+              {#if editor && keys}<Keys onclose={() => { keys = false; scene?.focus() }} />{/if}
+            </div>
           </div>
         {/key}
         {#if unknown && !editor}<p class="warn small">{num(unknown)} blocks are unknown to the planner and shown as small cubes.</p>{/if}
@@ -364,7 +372,11 @@
   .screen { position: absolute; right: 10px; top: 10px; }
   .cover { position: absolute; inset: 0; display: grid; place-items: center; margin: auto; pointer-events: none; }
   .wait { border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--panel) 88%, transparent); }
-  .picked { position: absolute; left: 10px; bottom: 10px; max-width: calc(100% - 20px); padding: 6px 12px; border-radius: 8px; background: var(--raised); border: 1px solid var(--line); pointer-events: none; }
+  /* Over the ship, which can still be used beside and between its parts. */
+  .foot { position: absolute; left: 10px; right: 10px; bottom: 10px; max-height: 60%; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 8px; pointer-events: none; }
+  .line { display: flex; align-items: end; justify-content: space-between; gap: 10px; }
+  .line > :global(span) { margin-left: auto; pointer-events: auto; }
+  .picked { min-width: 0; padding: 6px 12px; border-radius: 8px; background: var(--raised); border: 1px solid var(--line); pointer-events: none; }
   .bars { gap: 10px; }
   .full .bars { gap: 6px; }
   .tools { gap: 6px; }

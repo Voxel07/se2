@@ -35,6 +35,8 @@ const AXES = [0, 1, 2] as const
 const ROOM = 8
 /** The furthest a block can be from the zero point. The server has the same limit. */
 export const FAR = 20_000
+/** The most blocks that are placed at once. More would make the pointer lag. */
+const MOST = 2500
 
 const h = Math.SQRT1_2
 const times = (a: Turn, b: Turn): Turn => [
@@ -444,8 +446,44 @@ export class Ship {
     }
     return out
   }
-  /** Whether each block of a line is held, by the ship or by the one before it. */
-  carries = (line: Block[]) => line.every((b, n) => this.holds(b) || (n > 0 && this.joined(b, line[n - 1])))
+  /** Blocks side by side, from the first one as far as reach says along each axis, in cells. Places
+   *  without room stay free. across is how many places there are along each axis. */
+  area(first: Block, reach: Cells): { blocks: Block[]; across: Cells; full: boolean } {
+    const { lo, hi } = this.box(first), size = AXES.map((a) => hi[a] - lo[a])
+    let across = AXES.map((a) => Math.round(Math.abs(reach[a]) / size[a]) + 1) as Cells
+    const full = across[0] * across[1] * across[2] > MOST
+    // Smaller, but as long and wide as before. Far away, a step of the pointer is a long way.
+    if (full) {
+      let left = MOST
+      const long = across.filter((n) => n > 1).length, part = (MOST / (across[0] * across[1] * across[2])) ** (1 / long)
+      across = across.map((n) => {
+        const fits = Math.min(left, Math.max(1, Math.floor(n * part)))
+        left = Math.floor(left / fits)
+        return fits
+      }) as Cells
+    }
+    const blocks: Block[] = []
+    for (let x = 0; x < across[0]; x++) for (let y = 0; y < across[1]; y++) for (let z = 0; z < across[2]; z++) {
+      const b = moved(first, [x, y, z].map((n, a) => n * size[a] * (Math.sign(reach[a]) || 1)) as Cells)
+      if (!this.refuses(b)) blocks.push(b)
+    }
+    return { blocks, across, full }
+  }
+  /** Whether each block of a line or an area is held, by the ship or by others of them that are. */
+  carries(blocks: Block[]) {
+    const { lo, hi } = this.box(blocks[0]), key = (b: Block) => `${b[1]},${b[2]},${b[3]}`
+    const free = new Map(blocks.map((b) => [key(b), b]))
+    // Something has to be the first on an empty ship.
+    const held = this.count ? blocks.filter((b) => this.holds(b)) : [blocks[0]]
+    for (const b of held) free.delete(key(b))
+    for (const b of held) for (const a of AXES) for (const way of [-1, 1]) {
+      const next = free.get(key(moved(b, AXES.map((o) => (o === a ? (hi[a] - lo[a]) * way : 0)) as Cells)))
+      if (!next || !this.joined(b, next)) continue
+      free.delete(key(next))
+      held.push(next)
+    }
+    return !free.size
+  }
 
   /** Changes blocks in one step that can be undone. */
   apply(edits: { i: number; to: Block | null }[]) {
@@ -511,6 +549,13 @@ export class Ship {
       const size = hi[a] - lo[a], step = fine ? 1 : size
       return (a === 1 ? 0 : clamp(Math.round((point[a] - size / 2) / step) * step, -FAR, FAR)) - lo[a]
     })
+    return [kind, at[0], at[1], at[2], turn, color]
+  }
+  /** Puts a block on the floor with its middle on that of the grid. One that is an odd number of
+   *  cells long is half a cell off, because blocks stand in whole cells. */
+  centered(kind: number, turn: number, color: number): Block {
+    const { lo, hi } = this.box([kind, 0, 0, 0, turn, -1])
+    const at = AXES.map((a) => (a === 1 ? 0 : Math.ceil((lo[a] - hi[a]) / 2)) - lo[a] + 0)
     return [kind, at[0], at[1], at[2], turn, color]
   }
 

@@ -10,13 +10,6 @@
 
   // The keys are those of Autodesk Fusion, as far as it has one for the same thing.
   const TOOLS: [Tool, string, string][] = [['place', 'Place', 'S'], ['select', 'Select', 'M'], ['paint', 'Paint', 'A'], ['remove', 'Remove', 'Del']]
-  const KEYS: [string, string][] = [
-    ['S', 'Search a block, Enter takes the first'], ['Ctrl+K', 'Leave the search, so that keys work on the ship'], ['M', 'Select and move'], ['Shift+click', 'Select more'], ['Shift+drag, 1', 'Draw a window around blocks'], ['A', 'Paint'], ['Del', 'Remove'],
-    ['Arrows', 'Move the block'], ['Page up, down', 'Move it up or down'],
-    ['R, T, F', 'Turn, tilt, roll, with Shift the other way'], ['J', 'Turn it to connect conveyors, again for the next way'], ['Drag a corner', 'Turn the block'], ['Drag', 'Place a line of blocks'], ['Enter', 'Place'], ['Esc', 'Stop'],
-    ['Ctrl+C, X, V', 'Copy, cut, paste'], ['Ctrl+Z, Y', 'Undo, redo'], ['Ctrl+S', 'Save'],
-    ['C', 'Section view: cut the ship open, or close it'], [', and .', 'Move the section'], ['Middle button', 'Move the view'], ['Shift+middle', 'Turn the view'], ['Drag beside the ship', 'Turn the view'], ['Two fingers', 'Move and zoom'], ['Wheel', 'Zoom'], ['Shift+arrows', 'Turn the view'], ['F6', 'See all'],
-  ]
   const COMMON = ['#e6e9ea', '#8c9499', '#3a4247', '#14181a', '#c4342b', '#e07b1f', '#e3b719', '#3f8f46', '#1f7f95', '#2a4f9e']
 
   const names = $derived(editor.names)
@@ -143,20 +136,18 @@
       {/each}
     </ul>
     {#if found.length > shown}<button type="button" onclick={() => (shown += 120)}>Show more of {num(found.length)}</button>{/if}
+    {#if !editor.count}<button type="button" disabled={!editor.name} onclick={() => { editor.center(); editor.toShip() }}>Place in the center of the grid</button>{/if}
     {@render turning()}
-    <p class="small soft">Drag on the ship to place a line. Drag a corner of the last block to turn it.</p>
+    <p class="small soft">Drag on the ship to place a line, and hold Ctrl to make it an area. Drag a corner of the last block to turn it.</p>
     <label class="check small"><input type="checkbox" bind:checked={editor.guess} disabled={editor.fine} />Turn blocks by themselves to connect</label>
     <label class="check small"><input type="checkbox" bind:checked={editor.fine} />Steps of 0.25 m, no snapping</label>
     {@render painting()}
   {/if}
-
-  <details class="small">
-    <summary>Keys</summary>
-    <dl>{#each KEYS as [key, what] (key)}<dt>{key}</dt><dd class="soft">{what}</dd>{/each}</dl>
-  </details>
 </section>
 
 <style>
+  /* In full screen the panel scrolls. Without this, the list of blocks would shrink instead, down to nothing. */
+  section { grid-auto-rows: max-content; }
   .keys { gap: 6px; }
   .keys button { flex: 1 1 auto; padding: 6px 8px; }
   .moves { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
@@ -172,8 +163,4 @@
   .pick { width: 100%; justify-content: flex-start; text-align: left; padding: 4px 8px; font-weight: 450; }
   .pick:focus-visible { outline-offset: -2px; }
   .name { display: grid; line-height: 1.3; }
-  summary { cursor: pointer; }
-  dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 6px 0 0; }
-  dt { font-weight: 600; }
-  dd { margin: 0; }
 </style>

@@ -513,3 +513,51 @@ test('nothing can be built where the ship is cut away', () => {
   s.cut = undefined
   expect(s.refuses(above)).toBeUndefined()
 })
+
+test('an area of blocks', () => {
+  const s = shipOf([0, 0, 0, 0, 0, -1], [0, 4, 2, 2, 0, -1]), first: Block = [0, 0, 2, 0, 0, -1]
+  const { blocks, across } = s.area(first, [7, 0, -5])
+  expect(across).toEqual([5, 1, 4])
+  expect(blocks.length).toBe(20)
+  expect(blocks[0]).toEqual(first)
+  expect(new Set(blocks.map((b) => `${b[1]} ${b[2]} ${b[3]}`))).toEqual(new Set([0, 2, 4, 6, 8].flatMap((x) => [0, -2, -4, -6].map((z) => `${x} 2 ${z}`))))
+  // What is in the way is left out, and the blocks behind it are still placed.
+  expect(s.area(first, [8, 0, 4]).blocks.length).toBe(14)
+  s.addAll(blocks)
+  expect(s.overlaps()).toEqual([])
+  expect(s.loose()).toEqual([])
+})
+
+test('an area has a largest size', () => {
+  const s = shipOf([0, 0, 0, 0, 0, -1]), first: Block = [0, 0, 2, 0, 0, -1]
+  for (const reach of [[4000, 0, 4000], [8000, 0, 0], [8000, 0, -20], [0, 300, 4000]] as [number, number, number][]) {
+    const { blocks, across, full } = s.area(first, reach)
+    expect(full).toBe(true)
+    expect(blocks.length).toBeLessThanOrEqual(2500)
+    expect(blocks.length).toBeGreaterThan(1000)
+    expect(across.filter((n) => n > 1).length).toBe(reach.filter(Boolean).length)
+  }
+})
+
+test('blocks placed together hold each other', () => {
+  const s = shipOf([0, 0, 0, 0, 0, -1])
+  expect(s.carries(s.area([0, 0, 2, 0, 0, -1], [6, 0, 6]).blocks)).toBe(true)
+  expect(s.carries(s.area([0, 0, 4, 0, 0, -1], [6, 0, 6]).blocks)).toBe(false)
+  // Only the far end of this line stands on the ship.
+  expect(s.carries(s.line([0, 6, 2, 0, 0, -1], 0, -6, false))).toBe(true)
+  // Two separate parts, of which one has nothing to hold on to.
+  expect(s.carries([[0, 0, 2, 0, 0, -1], [0, 8, 2, 0, 0, -1]])).toBe(false)
+  expect(shipOf().carries([[0, 0, 0, 0, 0, -1], [0, 2, 0, 0, 0, -1]])).toBe(true)
+})
+
+test('the first block goes to the center of the grid', () => {
+  const s = new Ship()
+  for (const name of Object.keys(shapes.rooms)) for (const t of s.turnsFrom(s.turn([0, 0, 0, 1]))) {
+    const { lo, hi } = s.box(s.centered(s.kind(name), t, -1))
+    expect(lo[1]).toBe(0)
+    for (const a of [0, 2]) {
+      // Blocks stand in whole cells, so half a cell is the best for an odd number of them.
+      expect(lo[a] + hi[a]).toBe((hi[a] - lo[a]) % 2)
+    }
+  }
+})

@@ -182,20 +182,33 @@ export class Editor {
       },
     }
   }
-  /** Places a line of blocks from where the drag starts. */
+  /** Places a line of blocks from where the drag starts, or an area while Ctrl is held. */
   private line(s: Spot, from: Point): Drag | undefined {
     this.aim(s)
     const first = this.ghost, on = s.hit?.point ?? s.floor
     if (!first || !on) return
     const no = this.ship.refuses(first), free = this.guess && !this.fine && !this.own
-    let row = [first]
+    // The axis across the side that was pointed at.
+    const out = s.hit?.axis ?? 1
+    let row = [first], away = false, across: number[] | undefined
     return {
-      move: (p) => {
+      move: (p, wide) => {
         if (no) return
-        const { axis, reach } = this.scene.along(on, from, p)
-        row = this.ship.line(first, axis, reach, free)
+        let size = ''
+        if (wide) {
+          // It lies on the side pointed at, or stands on it if the line went away from it.
+          across ??= away ? [0, 1, 2].filter((a) => a !== out) : [out]
+          const area = this.ship.area(first, this.scene.pulled(on, p, across)), sides = area.across.filter((n) => n > 1)
+          row = area.blocks
+          if (sides.length > 1) size = `, ${sides.join(' by ')}${area.full ? ', the most at once' : ''}`
+        } else {
+          const { axis, reach } = this.scene.along(on, from, p)
+          row = this.ship.line(first, axis, reach, free)
+          away = axis === out && row.length > 1
+          across = undefined
+        }
         const held = this.ship.carries(row)
-        this.status = `${row.length === 1 ? this.name : `${row.length} × ${this.name}`}${held ? '' : ', but nothing holds all of them'}`
+        this.status = `${row.length === 1 ? this.name : `${row.length} × ${this.name}`}${size}${held ? '' : ', but nothing holds all of them'}`
         this.scene.show(row[0], held ? 'good' : 'loose', row.slice(1))
       },
       end: (done) => {
@@ -305,6 +318,15 @@ export class Editor {
     }
     this.build([b])
   }
+  private centered = () => this.ship.centered(this.ship.kind(this.name), this.turn, this.ship.color(this.color))
+  /** Places the first block in the middle of the grid. */
+  center() {
+    if (!this.name || this.ship.count) return
+    const b = this.centered(), { lo, hi } = this.ship.box(b)
+    this.stand(b)
+    this.place()
+    if (this.ship.count && (lo[0] + hi[0] || lo[2] + hi[2])) this.status += ', as near to the center as its size allows'
+  }
   private build(row: Block[]) {
     const held = this.ship.carries(row), from = this.ship.blocks.length
     this.ship.addAll(row)
@@ -409,7 +431,10 @@ export class Editor {
   /** Shows the block above the ship, for those who do not use a mouse. */
   private start() {
     const i = this.ship.blocks.findIndex((_, i) => this.ship.editable(i))
-    if (i < 0) return this.aim({ floor: [0, 0, 0] })
+    if (i < 0) {
+      this.spot = {}
+      return this.stand(this.centered())
+    }
     const { lo, hi } = this.ship.box(this.ship.blocks[i]!)
     const hit: Hit = { i, axis: 1, side: 1, far: 0, point: [(lo[0] + hi[0]) / 2, hi[1], (lo[2] + hi[2]) / 2] }
     this.aim({ hit })

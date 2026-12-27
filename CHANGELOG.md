@@ -5,6 +5,26 @@ are sorted by the day they reached `main`.
 
 ## Unreleased
 
+## 27-12-2026
+
+### Added
+
+- **Place an area of blocks.** Hold Ctrl while you drag a line in the editor, and it becomes an area on the side you pointed at.
+  To build a wall, first drag the line away from that side, then hold Ctrl. An area has at most 2,500 blocks and leaves out places
+  that are taken.
+- **Start in the center.** *Place in the center of the grid* puts the first block of a new ship exactly in the middle. Blocks that are
+  an odd number of 0.25 m steps long are half a step off. The arrow keys start there, too.
+
+### Changed
+
+- The keys of the editor open in a window at the bottom of the 3D view, with the button in its corner. They no longer
+  push the list of blocks away.
+
+### Fixed
+
+- The 3D view no longer stops drawing after you pointed at the ship with one block and then placed another.
+- In full screen, the list of blocks in the editor stays visible in low windows.
+
 ## 24-12-2026
 
 ### Added

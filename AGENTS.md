@@ -47,7 +47,7 @@ from this file and the README.
 | 3D view of blueprints | `frontend/src/lib/ship3d.ts` (with `armor.ts`, `cutaway.ts`, `inview.ts` and `recipes.ts` all of three.js), quality of the models in `quality.ts`, `pages/ViewPage.svelte`, places of blocks in `blueprint/view.go`, model files in `api/models.go` |
 | Rules of the editor | `frontend/src/lib/edit.ts`: cells, room, what holds, undo. Pure, tests in `edit.test.ts` |
 | Section through a ship | Rules in `edit.ts` (`Cut`, `hidden()`, `seen()`), drawing in `frontend/src/lib/cutaway.ts`, controls in `ui/SectionBar.svelte` |
-| Tools and page of the editor | `lib/editor.svelte.ts`, `ui/EditPanel.svelte`, `ui/SaveShip.svelte`, `pages/ViewPage.svelte` |
+| Tools and page of the editor | `lib/editor.svelte.ts`, `ui/EditPanel.svelte`, `ui/Keys.svelte`, `ui/SaveShip.svelte`, `pages/ViewPage.svelte` |
 | Ship in the 3D view as a build | `lib/shipstats.ts` counts blocks and thruster directions, `lib/openship.svelte.ts` keeps the ship open and its build up to date |
 | Writing edited ships | `Save()` in `backend/internal/blueprint/ship.go`, the zip in `pack.go` |
 | Our own simple models | `frontend/src/lib/recipes.ts` and the families in `lib/recipes/`, or a file in `frontend/blender/`. Armor: `armor.ts` |
@@ -387,6 +387,11 @@ game update, make it again and look whether it still loads.
   new build instead of overwriting them. `countBlocks()` has the same rules for directions as `direction.go`: change both.
 - **Lines and corners** are drags from `ongrab`, too. Seen from a corner, the six quarter turns go in six directions, so
   `swing()` can tell from the drag which one is meant. Fingers do not place lines: theirs turn the view.
+- **Areas:** Ctrl during the drag of a line (`wide` of a `Drag`) makes it an `area()`. It lies on the side pointed at, or stands on
+  it if the line went away from that side when Ctrl was pressed. Places without room are left out. `MOST` limits it to 2,500 blocks.
+- **The center of the grid** is the zero point of the cells, between cell -1 and cell 0. `centered()` puts the first block there.
+- **Kinds without blocks:** pointing at a place with a block already adds its kind to `Ship.kinds`, so that the preview has a number.
+  `Ship3D.kinds` holds only those that had blocks. It is a map, because holes in a list once stopped the drawing.
 - **Zooming, moving and turning** (`steering.ts`): before each, the point that the view turns around goes to the depth of what is
   pointed at, past what the section hides. `OrbitControls` zooms only up to that point and moves slower near it.
 - **The view cube** (`ui/ViewCube.svelte`, `viewcube.ts`) is made of page elements, turned by `onlook`. Its front is the cockpit's,

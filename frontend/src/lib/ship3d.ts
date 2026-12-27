@@ -55,8 +55,8 @@ export interface Spot {
 }
 /** A point of the page. */
 export interface Point { x: number; y: number }
-/** What a drag does that does not turn the view. */
-export interface Drag { move(p: Point): void; end(done: boolean): void }
+/** What a drag does that does not turn the view. wide says whether Ctrl is held. */
+export interface Drag { move(p: Point, wide: boolean): void; end(done: boolean): void }
 /** An axis of the ship and the way along it. */
 export type Way = [axis: number, way: number]
 
@@ -180,8 +180,9 @@ export class Ship3D {
   private scene = new Scene()
   private camera = new PerspectiveCamera(45, 1, 0.1, 5000)
   private controls: OrbitControls
-  /** In the order of the ship's kinds. */
-  private kinds: Kind[] = []
+  /** By the number of the ship's kind. Pointing at a place with a block already adds its kind to the
+   *  ship, so some have no blocks and are not in here. */
+  private kinds = new Map<number, Kind>()
   /** Where each block is in the lists of its kind. */
   private slots: number[] = []
   private bounds = new Box3()
@@ -194,12 +195,14 @@ export class Ship3D {
   private stale = false
   private drag?: Drag
   private dragged?: Point
+  private wide = false
   /** The block to place, as it will look, with lines around it that say whether it can. */
   private preview = new Group()
   private outline = new LineSegments(new BufferGeometry(), new LineBasicMaterial({ depthTest: false }))
   private previewed: { block?: Block; how: Fit; key?: string; more: Block[] } = { how: 'good', more: [] }
-  /** More of them, for a line of blocks. */
+  /** More of them, for lines and areas: a mesh for each material and the lines around all. */
   private trail = new Group()
+  private trailLines = new LineSegments(new BufferGeometry(), this.outline.material)
   /** The corners of what can be turned, to drag. */
   private corners = new Points(new BufferGeometry(), new PointsMaterial({ size: 11, sizeAttenuation: false, depthTest: false, vertexColors: true }))
   private cornersOf?: Box
@@ -261,19 +264,19 @@ export class Ship3D {
       k.ids.forEach((id, n) => (this.slots[id] = n))
       this.addKind(i, k.ids, k.matrices, k.colors)
       if (!k.ids.length) return
-      const all = this.everyone(this.kinds[i])
+      const all = this.everyone(this.kinds.get(i)!)
       all.computeBoundingBox()
       this.bounds.union(all.boundingBox!)
     })
     ship.onchange = (i, from, to) => this.change(i, from, to)
     this.front = frontOf(ship)
     this.preview.visible = this.preview.matrixAutoUpdate = this.mark.matrixAutoUpdate = false
-    this.outline.renderOrder = 1
+    this.outline.renderOrder = this.trailLines.renderOrder = 1
     this.scene.add(this.preview)
     this.mark.visible = false
     this.mark.renderOrder = 1
     this.scene.add(this.mark)
-    this.corners.visible = this.trail.visible = this.corners.frustumCulled = false
+    this.corners.visible = this.trail.visible = this.corners.frustumCulled = this.trailLines.frustumCulled = false
     this.corners.renderOrder = 2
     this.scene.add(this.corners, this.trail)
 
@@ -310,7 +313,7 @@ export class Ship3D {
     const drop = (e: PointerEvent, done: boolean) => {
       if (!this.drag || !e.isPrimary) return
       if (this.pointer) this.pointer = { x: e.clientX, y: e.clientY }
-      if (this.dragged && done) this.drag.move({ x: e.clientX, y: e.clientY })
+      if (this.dragged && done) this.drag.move({ x: e.clientX, y: e.clientY }, e.ctrlKey || e.metaKey)
       this.stopDrag(done && !!this.dragged)
     }
     canvas.addEventListener('pointerup', (e) => drop(e, true), { signal })
@@ -321,13 +324,13 @@ export class Ship3D {
       if (this.drag) {
         if (!e.isPrimary || (!this.dragged && still(e))) return
         pulled = true
-        this.dragged = { x: e.clientX, y: e.clientY }
-        this.looking ||= requestAnimationFrame(() => {
-          this.looking = 0
-          if (this.dragged) this.drag?.move(this.dragged)
-        })
+        this.pull({ x: e.clientX, y: e.clientY }, e.ctrlKey || e.metaKey)
       } else if (e.pointerType !== 'touch') this.look(e.buttons ? undefined : { x: e.clientX, y: e.clientY }) }, { signal })
     canvas.addEventListener('pointerleave', () => this.look(), { signal })
+    // The key also counts while the mouse stands still.
+    const held = (e: KeyboardEvent) => { if (this.dragged) this.pull(this.dragged, e.ctrlKey || e.metaKey) }
+    addEventListener('keydown', held, { signal })
+    addEventListener('keyup', held, { signal })
     this.resize()
     this.reset()
   }
@@ -343,14 +346,15 @@ export class Ship3D {
     const material = (box ? this.boxed : this.plain).clone()
     this.cutaway.add(material, boxOf(kind.name))
     const simple = this.instances(kind.near, geometry, material, true)
-    this.kinds[k] = { ...kind, simple, reach: reachOf(geometry) }
+    const made: Kind = { ...kind, simple, reach: reachOf(geometry) }
+    this.kinds.set(k, made)
     this.scene.add(simple)
     void this.partsOf(kind.name)?.then((parts) => {
       if (this.gone || !parts) return
-      this.kinds[k].own = this.group(this.kinds[k], parts)
-      this.choose(this.kinds[k])
+      made.own = this.group(made, parts)
+      this.choose(made)
     })
-    return this.kinds[k]
+    return made
   }
 
   private instances(k: Drawn, geometry: BufferGeometry, material: Material, paint: boolean) {
@@ -399,7 +403,7 @@ export class Ship3D {
   private change(i: number, from: Block | null, to: Block | null) {
     if (from && from[0] !== to?.[0]) {
       // The last one takes the place that is free now.
-      const k = this.kinds[from[0]], slot = this.slots[i], last = k.ids.pop()!
+      const k = this.kinds.get(from[0])!, slot = this.slots[i], last = k.ids.pop()!
       if (last !== i) {
         k.ids[slot] = last
         this.slots[last] = slot
@@ -408,7 +412,7 @@ export class Ship3D {
       this.recount(k)
     }
     if (to) {
-      let k = this.kinds[to[0]]
+      let k = this.kinds.get(to[0])
       if (!k) {
         k = this.addKind(to[0], [], new Float32Array(16 * 16), new Float32Array(16 * 3))
         void this.loadModel(k)
@@ -452,7 +456,7 @@ export class Ship3D {
   section(cut?: Cut) {
     this.ship.cut = cut
     this.cutaway.set(cut, CELL, this.bounds)
-    for (const k of this.kinds) {
+    for (const k of this.kinds.values()) {
       const { array } = k.matrices
       let changed = false
       k.ids.forEach((i, slot) => {
@@ -491,7 +495,7 @@ export class Ship3D {
   }
   /** Puts only what is in view into the lists that are drawn. */
   private place(height: number) {
-    const kinds = this.inView.update(this.kinds, this.camera, height, this.howToDraw)
+    const kinds = this.inView.update([...this.kinds.values()], this.camera, height, this.howToDraw)
     for (const k of kinds) this.arrange(k)
   }
 
@@ -504,7 +508,7 @@ export class Ship3D {
     this.loading = true
     // A block may be shown already.
     this.show(this.previewed.block, this.previewed.how)
-    const todo = this.kinds.filter((k) => this.hasModel(k.name) || k.real.next)
+    const todo = [...this.kinds.values()].filter((k) => this.hasModel(k.name) || k.real.next)
     const failed: string[] = []
     let done = 0
     const tell = () => { if (!this.gone && round === this.round) progress(done, todo.length) }
@@ -679,6 +683,14 @@ export class Ship3D {
     return true
   }
 
+  private pull(p: Point, wide: boolean) {
+    this.dragged = p
+    this.wide = wide
+    this.looking ||= requestAnimationFrame(() => {
+      this.looking = 0
+      if (this.dragged) this.drag?.move(this.dragged, this.wide)
+    })
+  }
   /** Ends a drag from outside, as if it had not been. */
   stopDrag(done = false) {
     const drag = this.drag
@@ -718,8 +730,8 @@ export class Ship3D {
     const hit = this.ship.cast(from, way, (i, h) => (through?.has(i) ? null : this.closer(ray, i, h)))
     // Docked ships do not stand in the cells of this one.
     if (docked && this.ship.opened > this.ship.main) {
-      const all = this.kinds.map((k) => this.everyone(k)), found = ray.intersectObjects(all, false)[0]
-      const i = this.kinds[all.findIndex((m) => m === found?.object)]?.ids[found?.instanceId ?? -1]
+      const kinds = [...this.kinds.values()], all = kinds.map((k) => this.everyone(k)), found = ray.intersectObjects(all, false)[0]
+      const i = kinds[all.findIndex((m) => m === found?.object)]?.ids[found?.instanceId ?? -1]
       if (i !== undefined && i >= this.ship.main && i < this.ship.opened && (!hit || found.distance / CELL < hit.far)) return { docked: i }
     }
     if (hit) return { hit }
@@ -729,7 +741,7 @@ export class Ship3D {
   /** Armor does not fill its box, so its real sides decide. */
   private closer(ray: Raycaster, i: number, h: Hit): Hit | null {
     const b = this.ship.blocks[i]!
-    const { simple } = this.kinds[b[0]]
+    const { simple } = this.kinds.get(b[0])!
     if ((simple.material as MeshStandardMaterial).map) return h // Only boxes have the rim.
     const mesh = new Mesh(simple.geometry, simple.material)
     matrixOf(this.ship, b, mesh.matrixWorld)
@@ -762,12 +774,12 @@ export class Ship3D {
   }
 
   /** How far something was pulled that is dragged over the page, in cells. It stays in
-   *  the plane of the ship that faces the viewer the most. */
-  pulled(from: Cells, p: Point): Cells {
+   *  the plane of the ship that faces the viewer the most, of those across the given axes. */
+  pulled(from: Cells, p: Point, across = [0, 1, 2]): Cells {
     const { origin, direction } = this.ray(p).ray
     const eye = toCells(origin), way = direction.toArray() as Cells
     const looks = this.camera.getWorldDirection(new Vector3()).toArray().map(Math.abs)
-    const axis = looks.indexOf(Math.max(...looks))
+    const axis = across.reduce((best, a) => (looks[a] > looks[best] ? a : best))
     const t = (from[axis] - eye[axis]) / way[axis]
     if (!(t > 0 && t < 4000)) return [0, 0, 0]
     return eye.map((v, a) => (a === axis ? 0 : v + way[a] * t - from[a])) as Cells
@@ -851,7 +863,7 @@ export class Ship3D {
     const [y1, y0] = [from.y, to.y].sort((a, b) => a - b).map((y) => 1 - ((y - r.top) / r.height) * 2)
     const all = to.x >= from.x
     const screen = new Matrix4().multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse)
-    for (const k of this.kinds) {
+    for (const k of this.kinds.values()) {
       const g = k.simple.geometry
       if (!g.boundingBox) g.computeBoundingBox()
       const { min, max } = g.boundingBox!
@@ -888,7 +900,7 @@ export class Ship3D {
       if (!b || !left--) continue
       let own = edges.get(b[0])
       if (!own) {
-        const g = new EdgesGeometry(this.kinds[b[0]].simple.geometry, 30)
+        const g = new EdgesGeometry(this.kinds.get(b[0])!.simple.geometry, 30)
         edges.set(b[0], (own = g.getAttribute('position').array))
         g.dispose()
       }
@@ -908,7 +920,7 @@ export class Ship3D {
   lift(by: Cells, how?: Fit) {
     for (const i of this.marked) {
       const b = this.ship.blocks[i]
-      if (b) this.write(this.kinds[b[0]], this.slots[i], moved(b, by))
+      if (b) this.write(this.kinds.get(b[0])!, this.slots[i], moved(b, by))
     }
     this.mark.matrix.makeTranslation(at.fromArray(by).multiplyScalar(CELL))
     this.mark.material.color.set(how ? FIT[how] : MARK)
@@ -921,7 +933,7 @@ export class Ship3D {
     this.standing = to && new Map(ids.map((i, n) => [i, to[n]]))
     for (const i of ids) {
       const b = this.standing?.get(i) ?? this.ship.blocks[i]
-      if (b) this.write(this.kinds[b[0]], this.slots[i], b)
+      if (b) this.write(this.kinds.get(b[0])!, this.slots[i], b)
     }
     this.outlineMarked()
     if (to) this.mark.material.color.set(FIT[how])
@@ -962,11 +974,39 @@ export class Ship3D {
         material.emissive?.set(FIT[how])
       }
       matrixOf(this.ship, b, this.preview.matrix)
-      while (this.trail.children.length > more.length) this.trail.remove(this.trail.children.at(-1)!)
-      while (this.trail.children.length < more.length) this.trail.add(this.preview.clone())
-      more.forEach((o, n) => matrixOf(this.ship, o, this.trail.children[n].matrix))
+      if (more.length) this.follow(more)
     }
     this.draw()
+  }
+  /** Shows the others. An area can have thousands, so they are not drawn one by one. */
+  private follow(more: Block[]) {
+    const old = this.trail.children.find((m) => m instanceof InstancedMesh)
+    if (!old || old.instanceMatrix.count < more.length) {
+      this.clearTrail()
+      const places = new InstancedBufferAttribute(new Float32Array(more.length * 2 * 16), 16)
+      for (const m of this.preview.children) {
+        if (!(m instanceof Mesh)) continue
+        const mesh = new InstancedMesh(m.geometry, m.material, 0)
+        mesh.instanceMatrix = places
+        mesh.frustumCulled = false
+        this.trail.add(mesh)
+      }
+      this.trail.add(this.trailLines)
+    }
+    const places = (this.trail.children[0] as InstancedMesh).instanceMatrix
+    const own = this.outline.geometry.getAttribute('position').array, points = new Float32Array(own.length * more.length)
+    more.forEach((b, n) => {
+      matrixOf(this.ship, b).toArray(places.array, n * 16)
+      for (let i = 0; i < own.length; i += 3) at.set(own[i], own[i + 1], own[i + 2]).applyMatrix4(matrix).toArray(points, n * own.length + i)
+    })
+    places.needsUpdate = true
+    for (const m of this.trail.children) if (m instanceof InstancedMesh) m.count = more.length
+    this.trailLines.geometry.dispose()
+    this.trailLines.geometry = new BufferGeometry().setAttribute('position', new BufferAttribute(points, 3))
+  }
+  private clearTrail() {
+    for (const m of this.trail.children) if (m instanceof InstancedMesh) m.dispose()
+    this.trail.clear()
   }
   /** Puts a block into the preview. */
   private fill(name: string, parts?: Part[]) {
@@ -975,7 +1015,7 @@ export class Ship3D {
       if (m.userData.own) m.geometry.dispose()
     }
     this.preview.clear()
-    this.trail.clear() // They share its shapes.
+    this.clearTrail() // They share its shapes.
     const { geometry } = simpleShape(name)
     this.outline.geometry.dispose()
     this.outline.geometry = new EdgesGeometry(geometry, 30)
